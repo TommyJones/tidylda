@@ -15,6 +15,12 @@
     Predictions are bit-identical to before, including for empty documents
     under every `no_common_tokens` setting.
 
+* **`refit()` no longer warns about documents per thread, or refuses more
+    threads than documents.** Both checks described the batched Gibbs sampler
+    abandoned in 0.1.0, where each thread fitted its own slice of documents.
+    warpLDA's results are identical at any thread count, so neither applied.
+    `tidylda()` dropped the same checks in 0.1.0; `refit()` had been missed.
+
 ## Performance
 
 * **`calc_prob_coherence()` takes one co-occurrence crossproduct instead of one

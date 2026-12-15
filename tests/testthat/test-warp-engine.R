@@ -463,7 +463,7 @@ test_that("tidylda() accepts threads without the stale batching warning", {
   d <- nih_sample_dtm[1:40, ]
   expect_no_warning(
     m <- tidylda(d, k = 4, iterations = 20, burnin = 5, calc_likelihood = FALSE,
-                 threads = 4, verbose = FALSE)
+                 threads = 2, verbose = FALSE) # 20 docs/thread; CRAN allows 2 cores
   )
   expect_s3_class(m, "tidylda")
 })

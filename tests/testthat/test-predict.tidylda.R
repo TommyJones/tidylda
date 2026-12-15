@@ -145,15 +145,17 @@ test_that("can make predictions without error", {
 
 test_that("malformed args in predict throw errors", {
   
-  # threads > nrow(dtm)
+  # threads > nrow(dtm). One document, so this exceeds it at 2 threads: CRAN
+  # allows checks at most 2 cores, and predict() would otherwise run with as
+  # many threads as there are documents.
   expect_message(
     predict(
       object = lda, 
-      new_data = d2, 
+      new_data = d2[1, , drop = FALSE], 
       method = "mh", 
       iterations = 20, 
       burnin = 10,
-      threads = nrow(d2) + 2,
+      threads = 2,
       verbose = FALSE
     ), label = "threads > nrow(dtm)"
   )

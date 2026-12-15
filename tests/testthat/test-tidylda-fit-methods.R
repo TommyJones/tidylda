@@ -281,15 +281,18 @@ test_that("errors hit for malformed parameters", {
   # (D12), so the result does not depend on the thread count at all, and the word
   # pass parallelizes over the vocabulary rather than over documents. Neither
   # condition is a problem now, and neither should complain.
+  #
+  # One document and 2 threads, rather than nrow(d1) + 1 threads: CRAN allows
+  # checks at most 2 cores.
   expect_no_error(tidylda(
-    data = d1,
+    data = d1[1, , drop = FALSE],
     k = 4,
     iterations = 20, burnin = 10,
     alpha = 0.1, eta = 0.05,
     calc_likelihood = FALSE,
     calc_r2 = FALSE,
     return_data = FALSE,
-    threads = nrow(d1) + 1,
+    threads = 2,
     verbose = FALSE
   ))
 

@@ -251,3 +251,84 @@ test_that('method = "gibbs" still works but is deprecated', {
   # And "mh" is the default, so ordinary callers never trip the deprecation.
   expect_equal(formals(tidylda:::predict.tidylda)$method[[2]], "mh")
 })
+
+### Documents sharing no vocabulary with the model ----
+
+# Rows 3 and 7 keep only terms the model has never seen. Everything else is an
+# ordinary slice of d2.
+no_overlap_dtm <- function() {
+  nd <- d2[1:20, ]
+  nd[c(3, 7), ] <- 0
+  novel <- Matrix::Matrix(
+    0, nrow(nd), 2, sparse = TRUE,
+    dimnames = list(NULL, c("zz_novel_term_1", "zz_novel_term_2"))
+  )
+  novel[c(3, 7), 1] <- 2
+  novel[7, 2] <- 3
+  Matrix::drop0(cbind(nd, novel))
+}
+
+test_that('method = "dot" handles documents with no model vocabulary', {
+  nd <- no_overlap_dtm()
+  empty <- c(3, 7)
+  k <- nrow(lda$beta)
+
+  # The non-empty rows match a dense reference computed by hand.
+  vocab <- colnames(lda$beta)
+  x <- as.matrix(nd[, intersect(vocab, colnames(nd))])
+  x <- x[, vocab[vocab %in% colnames(x)], drop = FALSE]
+  ref <- (x / rowSums(x)) %*% t(lda$lambda[, colnames(x)])
+
+  p_uniform <- predict(lda, nd, method = "dot", no_common_tokens = "uniform")
+  p_zero <- suppressMessages(
+    predict(lda, nd, method = "dot", no_common_tokens = "zero")
+  )
+
+  expect_true(is.matrix(p_uniform))
+  expect_equal(dim(p_uniform), c(nrow(nd), k))
+  expect_equal(unname(p_uniform[-empty, ]), unname(ref[-empty, ]))
+
+  expect_false(anyNA(p_uniform))
+  expect_equal(unname(p_uniform[empty, ]), matrix(1 / k, length(empty), k))
+  expect_equal(unname(p_zero[empty, ]), matrix(0, length(empty), k))
+  expect_equal(p_zero[-empty, ], p_uniform[-empty, ])
+
+  # "default" still warns once per empty document.
+  n_warn <- 0
+  p_default <- withCallingHandlers(
+    predict(lda, nd, method = "dot"),
+    warning = function(w) {
+      n_warn <<- n_warn + 1
+      invokeRestart("muffleWarning")
+    }
+  )
+  expect_equal(n_warn, length(empty))
+  expect_equal(p_default, p_zero)
+})
+
+test_that('method = "dot" does not densify the document term matrix', {
+  # Regression test. Normalizing by row sums used to divide an empty document
+  # by zero, and Matrix answers a sparse matrix holding NaN by coercing all of
+  # it to a dense D x V matrix. refit() calls this every update, and a chain of
+  # refits grows V, so this exhausted memory on a 7,000-document corpus. The
+  # output was correct either way, so only the allocations show the defect:
+  # nothing here should be anywhere near the size of a dense D x V matrix.
+  skip_if_not(capabilities("profmem"), "R built without memory profiling")
+
+  nd <- no_overlap_dtm()
+  dense_bytes <- 8 * nrow(nd) * ncol(lda$beta)
+
+  # A K x V allocation is legitimate (lambda is transposed), so the corpus must
+  # have clearly more documents than topics for the threshold to discriminate.
+  expect_gt(nrow(nd), 3 * nrow(lda$beta))
+
+  log <- tempfile()
+  on.exit(unlink(log), add = TRUE)
+
+  utils::Rprofmem(log, threshold = 0.9 * dense_bytes)
+  p <- predict(lda, nd, method = "dot", no_common_tokens = "uniform")
+  utils::Rprofmem(NULL)
+
+  big <- grep("^[0-9]+ ?:", readLines(log), value = TRUE)
+  expect_length(big, 0)
+})

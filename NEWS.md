@@ -1,5 +1,20 @@
 # tidylda (development version)
 
+## Bug fixes
+
+* **`refit()` no longer runs out of memory when a new document shares no
+    vocabulary with the model.** `refit()` initializes from
+    `predict(method = "dot")`, which row-normalized the new data by dividing by
+    each document's token count. A document with no tokens in the model's
+    vocabulary divided 0 by 0, and Matrix answers a sparse matrix holding NaN
+    by converting the whole thing to dense: documents by vocabulary, copied
+    several times. A chain of refits only grows the vocabulary, so this got
+    worse each update. On the SBIR awards corpus the 2019 update of a
+    yearly chain peaked at 37 GB, and now peaks under 2 GB and runs 4.5x
+    faster. `predict(method = "dot")` called directly had the same problem.
+    Predictions are bit-identical to before, including for empty documents
+    under every `no_common_tokens` setting.
+
 ## Performance
 
 * **`calc_prob_coherence()` takes one co-occurrence crossproduct instead of one

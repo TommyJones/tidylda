@@ -206,20 +206,36 @@ predict.tidylda <- function(
 
   if (method == "dot") { # dot product method
 
-    result <- dtm_new_data[, vocab_original]
+    # Already subset to vocab_original above.
+    result <- dtm_new_data
 
-    # handle differently if one row
+    # NORMALIZE WITHOUT DIVIDING BY ZERO. A document sharing no vocabulary with
+    # the model has a row sum of 0. `result / Matrix::rowSums(result)` turned
+    # that row into 0/0 = NaN in every structural zero, and Matrix answers a
+    # sparse matrix holding NaNs by coercing the WHOLE matrix to dense --- D by
+    # V, copied several times. refit() calls this on every update, and in a
+    # chain of refits V only grows: on the SBIR corpus the 2019 update peaked
+    # at 37 GB from a 4.4 GB dense copy, where this form peaks under 2 GB.
+    #
+    # Dividing the stored nonzeros by their row sum is the same arithmetic as
+    # before, so results are bit-identical. Empty rows stay all-zero here and
+    # are flagged through `rs` below, where they used to be found as NaN.
+    rs <- Matrix::rowSums(result)
+    rs[rs == 0] <- NA
+
     if (nrow(dtm_new_data) == 1) {
-      result <- result / sum(result)
+      result <- result / rs
     } else {
-      result <- result / Matrix::rowSums(result)
+      result <- methods::as(result, "CsparseMatrix")
+      result@x <- result@x / rs[result@i + 1L]
     }
 
     result <- result %*% t(object$lambda[, vocab_original])
     result <- as.matrix(result)
-    
+
     repl <- is.na(result)
-    
+    repl[is.na(rs), ] <- TRUE # empty documents: zeros now, not NaN
+
     bad_docs <- which(rowSums(repl) > 0)
     
     rownames(result) <- rownames(dtm_new_data)

@@ -356,6 +356,20 @@ refit.tidylda <- function(
   }
   
   
+  # The class of eta decides how new_tidylda() reports it: "scalar" keeps one
+  # number and "vector" keeps one row. Both are only true if adding vocabulary
+  # and topics above left the matrix in that form. With prior_weight = NA the
+  # class is the base model's, so a scalar or vector base plus additional_k
+  # topics used to come back collapsed, losing the new topics' prior, which the
+  # sampler had used and a later refit() would need.
+  if (eta$eta_class != "matrix") {
+    rows_same <- all(eta$eta == rep(eta$eta[1, ], each = nrow(eta$eta)))
+    all_same <- rows_same && all(eta$eta == eta$eta[1, 1])
+    if (!rows_same || (eta$eta_class == "scalar" && !all_same)) {
+      eta$eta_class <- "matrix"
+    }
+  }
+
   ### get the priors the sampler initializes from ----
   counts <- initialize_topic_counts(
     dtm = dtm,

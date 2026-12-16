@@ -2,6 +2,15 @@
 
 ## Bug fixes
 
+* **`refit()` with `prior_weight = NA` no longer drops the added topics'
+    prior.** When the base model had a scalar or vector `eta`, `refit()`
+    sampled with the full `eta` matrix, including the new topics' rows scaled
+    to `additional_eta_sum`, but returned only the first value (or row). So
+    `model$eta` misreported the prior, and a later `refit()` started from the
+    wrong one. `eta` is now returned as a matrix whenever adding topics or
+    vocabulary left it non-uniform. A scalar base with nothing added still
+    returns a scalar. Sampling, `beta` and `theta` are unchanged.
+
 * **`refit()` no longer runs out of memory when a new document shares no
     vocabulary with the model.** `refit()` initializes from
     `predict(method = "dot")`, which row-normalized the new data by dividing by

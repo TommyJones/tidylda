@@ -364,3 +364,21 @@ test_that("errors are thrown for malformed inputs to refit.tidylda", {
     )
   )
 })
+
+test_that("refit() keeps added topics' eta when prior_weight = NA", {
+  # Regression: a scalar-eta base model refit with prior_weight = NA and new
+  # topics returned eta as one number, dropping the new topics' prior.
+  set.seed(15)
+  base <- tidylda(nih_sample_dtm[1:40, ], k = 4, iterations = 30,
+                  verbose = FALSE, calc_likelihood = FALSE)
+  set.seed(16)
+  r <- refit(base, nih_sample_dtm[41:80, ], iterations = 10,
+             prior_weight = NA, additional_k = 2, verbose = FALSE)
+  expect_equal(dim(r$eta), c(6, ncol(r$beta)))
+
+  # Without added topics the prior is still uniform, so it stays scalar.
+  set.seed(16)
+  r0 <- refit(base, nih_sample_dtm[41:80, ], iterations = 10,
+              prior_weight = NA, verbose = FALSE)
+  expect_length(r0$eta, 1)
+})

@@ -17,9 +17,9 @@
 #' @param eta Numeric scalar, numeric vector of length \code{ncol(data)},
 #'        or numeric matrix with \code{k} rows and \code{ncol(data)} columns.
 #'        This is the prior for words over topics.
-#' @param optimize_alpha Deprecated as of version 0.1.0 and ignored. Accepted
-#'        so that existing calls keep working; passing \code{TRUE} warns once
-#'        per session. See 'details' below.
+#' @param optimize_alpha Deprecated. \code{TRUE} is now mapped to
+#'        \code{estimate_alpha = 1}, with a once-per-session warning. Use
+#'        \code{estimate_alpha} instead. See 'details' below.
 #' @param calc_likelihood Logical. Do you want to calculate the log likelihood every iteration?
 #'        Useful for assessing convergence. Defaults to \code{TRUE}.
 #' @param calc_r2 Logical. Do you want to calculate R-squared after the model is trained?
@@ -33,6 +33,14 @@
 #'        See 'details' below.
 #' @param mh_steps Integer. Metropolis-Hastings proposals per token per pass.
 #'        Defaults to 1. See 'details' below.
+#' @param estimate_alpha Non-negative whole number. \code{0}, the default,
+#'        keeps \code{alpha} fixed. A positive value \code{t} re-estimates
+#'        \code{alpha} as a full asymmetric vector by Minka's fixed-point
+#'        iteration every \code{t} iterations. See 'details' below.
+#' @param estimate_eta Non-negative whole number. \code{0}, the default, keeps
+#'        \code{eta} fixed. A positive value \code{t} re-estimates the
+#'        magnitude of \code{eta} every \code{t} iterations, keeping its
+#'        shape. See 'details' below.
 #' @param ... Additional arguments, currently unused
 #' @return Returns an S3 object of class \code{tidylda}. See \code{\link[tidylda]{new_tidylda}}.
 #' @details Fitting uses **warpLDA** (Chen et al.,
@@ -58,10 +66,34 @@
 #'   only. Ideally, you'd burn in every iteration before convergence, then average
 #'   over the chain after its converged (and thus every observation is independent).
 #'
-#'   \code{optimize_alpha} is deprecated as of version 0.1.0 and is ignored. It
-#'   rescaled \code{alpha} by topic size each iteration, standing in for
-#'   fixed-point estimation that was never written. \code{alpha} is now fixed
-#'   for the whole run. The argument will be removed in a future release.
+#'   \strong{Estimating the priors.} \code{estimate_alpha} and
+#'   \code{estimate_eta} turn on Minka's fixed-point estimation of the priors,
+#'   as implemented in MALLET. With \code{estimate_alpha = t}, \code{alpha} is
+#'   re-estimated at iterations \code{t}, \code{2t}, \code{3t}, ... as a full
+#'   asymmetric vector, so a scalar \code{alpha} comes back as a
+#'   \code{k}-length vector. Each entry is kept at or above \code{1e-6},
+#'   because zero cannot recover under the update.
+#'
+#'   \code{estimate_eta} estimates only the \emph{magnitude} of \code{eta}.
+#'   Estimating every entry would mean estimating \code{ncol(data)} parameters
+#'   per topic from a single draw each. Instead each topic keeps the shape of the
+#'   \code{eta} you supplied, and one magnitude is estimated, shared by all
+#'   topics. A scalar or vector \code{eta} stays a scalar or vector. A matrix
+#'   \code{eta} keeps each row's shape, but its rows end with equal sums.
+#'
+#'   Updates stop at \code{burnin} when \code{burnin > -1}, so the averaged
+#'   posterior is computed under a single, fixed set of priors. A value of
+#'   \code{t} larger than \code{iterations} (or than \code{burnin}, when it is
+#'   set) means no update would ever run, and gives a warning. The values at
+#'   each update are returned in \code{hyperparameter_trace} for checking
+#'   convergence.
+#'
+#'   \code{optimize_alpha} is deprecated. Before version 0.1.0 it rescaled
+#'   \code{alpha} by topic size every iteration while holding its sum fixed. It
+#'   was ignored in 0.1.0, and is now mapped to \code{estimate_alpha = 1}, which
+#'   estimates both the shape and the sum of \code{alpha} every iteration. If
+#'   you set both, \code{estimate_alpha} is used. The argument will be removed
+#'   in a future release.
 #'
 #'   \strong{Two log likelihood columns, and they answer different questions.}
 #'   When \code{calc_likelihood = TRUE}, the \code{log_likelihood} slot has a
@@ -158,6 +190,8 @@ tidylda <- function(
   verbose = TRUE,
   likelihood_every = 10,
   mh_steps = 1,
+  estimate_alpha = 0,
+  estimate_eta = 0,
   ...
 ) {
 
@@ -184,6 +218,8 @@ tidylda <- function(
     mc,
     likelihood_every = likelihood_every,
     mh_steps = mh_steps,
+    estimate_alpha = estimate_alpha,
+    estimate_eta = estimate_eta,
     ...
   )
 }
@@ -205,6 +241,8 @@ tidylda <- function(
 #' @param mh_steps integer. Number of Metropolis-Hastings proposals made per
 #'   token per pass. Defaults to 1. Larger values mix further per iteration at
 #'   a cost of \code{mh_steps * 2} bytes per token.
+#' @param estimate_alpha,estimate_eta non-negative whole numbers: how often to
+#'   re-estimate each prior. See \code{\link[tidylda]{tidylda}}.
 #' @return Returns a \code{tidylda} S3 object as documented in \code{\link[tidylda]{new_tidylda}}.
 tidylda_bridge <- function(
   data, 
@@ -222,10 +260,22 @@ tidylda_bridge <- function(
   mc,
   likelihood_every = 10,
   mh_steps = 1,
+  estimate_alpha = 0,
+  estimate_eta = 0,
   ...
 ) {
 
   ### check validity of inputs ----
+
+  # Checked first, before the DTM is converted or anything is initialized: a
+  # malformed rate should fail in microseconds, not after the expensive part.
+  validate_estimate_rate(estimate_alpha, "estimate_alpha")
+  validate_estimate_rate(estimate_eta, "estimate_eta")
+
+  estimate_alpha <- map_optimize_alpha(optimize_alpha, estimate_alpha)
+
+  warn_estimate_rate(estimate_alpha, "estimate_alpha", iterations, burnin)
+  warn_estimate_rate(estimate_eta, "estimate_eta", iterations, burnin)
 
   # iterations and burnin acceptable?
   if (burnin >= iterations) {
@@ -270,27 +320,6 @@ tidylda_bridge <- function(
     stop("mh_steps must be a single integer >= 1")
   }
 
-  # D7 removed optimize_alpha: it rescaled alpha proportional to Ck each
-  # iteration as a placeholder for fixed-point estimation that was never
-  # implemented. The argument is retained so existing calls keep working, but it
-  # no longer does anything, and silently ignoring it would be worse than saying
-  # so. Fixing alpha is also what lets D19's alias table be built just once.
-  # Warned once per session rather than per call: this is informational, and a
-  # loop of fits should not produce a wall of identical warnings. Documented as
-  # deprecated as of 0.1.0; the argument itself goes in a later release.
-  if (isTRUE(optimize_alpha)) {
-    rlang::warn(
-      paste0(
-        "optimize_alpha is deprecated as of tidylda 0.1.0 and is ignored.\n",
-        "  It rescaled alpha by topic size as a stand-in for fixed-point\n",
-        "  estimation that was never written; alpha is now fixed for the run.\n",
-        "  The argument will be removed in a future release."
-      ),
-      .frequency = "once",
-      .frequency_id = "tidylda_optimize_alpha_removed"
-    )
-  }
-
   # are you being logical
   if (!is.logical(calc_r2)) {
     stop("calc_r2 must be logical")
@@ -302,10 +331,6 @@ tidylda_bridge <- function(
 
   if (!is.logical(return_data)) {
     stop("return_data must be logical")
-  }
-
-  if (!is.logical(optimize_alpha)) {
-    stop("optimize_alpha must be logical")
   }
 
   if (!is.logical(verbose)) {
@@ -353,7 +378,10 @@ tidylda_bridge <- function(
     likelihood_every = as.integer(likelihood_every),
     mh_steps = as.integer(mh_steps),
     threads = as.integer(threads),
-    verbose = verbose
+    verbose = verbose,
+    estimate_alpha = as.integer(estimate_alpha),
+    estimate_eta = as.integer(estimate_eta),
+    eta_estimate_topics = NULL # tidylda() pools every topic
   )
 
   ### format the output ----
@@ -365,7 +393,7 @@ tidylda_bridge <- function(
     is_prediction = FALSE,
     alpha = alpha, 
     eta = eta,
-    optimize_alpha = optimize_alpha, 
+    estimate_alpha = estimate_alpha,
     calc_r2 = calc_r2,
     calc_likelihood = calc_likelihood,
     call = mc,

@@ -20,6 +20,8 @@ tidylda_bridge(
   mc,
   likelihood_every = 10,
   mh_steps = 1,
+  estimate_alpha = 0,
+  estimate_eta = 0,
   ...
 )
 }
@@ -34,6 +36,9 @@ sums. Only the read-only diagnostic runs less often.}
 \item{mh_steps}{integer. Number of Metropolis-Hastings proposals made per
 token per pass. Defaults to 1. Larger values mix further per iteration at
 a cost of \code{mh_steps * 2} bytes per token.}
+
+\item{estimate_alpha, estimate_eta}{non-negative whole numbers: how often to
+re-estimate each prior. See \code{\link[tidylda]{tidylda}}.}
 }
 \value{
 Returns a \code{tidylda} S3 object as documented in \code{\link[tidylda]{new_tidylda}}.

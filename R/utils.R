@@ -639,6 +639,110 @@ counts_cv <- function(object) {
   Matrix::t(cv)
 }
 
+#' Validate a hyperparameter estimation rate
+#' @keywords internal
+#' @description Checks \code{estimate_alpha} or \code{estimate_eta}. Pure and
+#'   cheap, so it runs before the DTM is converted or anything is initialized.
+#' @param x the value supplied
+#' @param name the argument's name, for the message
+#' @return \code{x}, invisibly, if it is a single finite non-negative whole
+#'   number; otherwise an error.
+validate_estimate_rate <- function(x, name) {
+  ok <- is.numeric(x) && length(x) == 1 && !is.na(x) && is.finite(x) &&
+    x >= 0 && x == floor(x)
+
+  if (!ok) {
+    stop(
+      name, " must be a single non-negative whole number: 0 to turn ",
+      "estimation off, or t > 0 to update every t iterations.",
+      call. = FALSE
+    )
+  }
+
+  invisible(x)
+}
+
+#' Warn when an estimation rate can never trigger
+#' @keywords internal
+#' @description Updates run at iterations t, 2t, ... and stop at \code{burnin}
+#'   when \code{burnin > -1}, so a rate beyond that limit does nothing.
+#' @param x a validated rate
+#' @param name the argument's name, for the message
+#' @param iterations,burnin as passed to the fitting function
+#' @return \code{NULL}, invisibly.
+warn_estimate_rate <- function(x, name, iterations, burnin) {
+  if (x == 0 || !is.numeric(iterations) || length(iterations) != 1) {
+    return(invisible(NULL))
+  }
+
+  limit <- if (is.numeric(burnin) && length(burnin) == 1 && burnin > -1) {
+    burnin
+  } else {
+    iterations
+  }
+
+  if (x > limit) {
+    warning(
+      name, " = ", x, " is greater than ",
+      if (identical(limit, burnin)) "burnin" else "iterations", " (", limit,
+      "), so no update will run. Updates happen at iterations ", name,
+      ", 2 * ", name, ", ... and stop at burnin when burnin > -1.",
+      call. = FALSE
+    )
+  }
+
+  invisible(NULL)
+}
+
+#' Map the deprecated optimize_alpha onto estimate_alpha
+#' @keywords internal
+#' @description \code{optimize_alpha} rescaled \code{alpha} by topic size every
+#'   iteration before version 0.1.0, and was ignored in 0.1.0. It now maps to
+#'   \code{estimate_alpha = 1}, its old cadence, unless \code{estimate_alpha}
+#'   is already set, which takes precedence. Warns once per session.
+#' @param optimize_alpha logical
+#' @param estimate_alpha a validated rate
+#' @return the \code{estimate_alpha} to use
+map_optimize_alpha <- function(optimize_alpha, estimate_alpha) {
+  if (!is.logical(optimize_alpha)) {
+    stop("optimize_alpha must be logical")
+  }
+
+  if (!isTRUE(optimize_alpha)) {
+    return(estimate_alpha)
+  }
+
+  if (estimate_alpha > 0) {
+    rlang::warn(
+      paste0(
+        "optimize_alpha is deprecated and is ignored here, because ",
+        "estimate_alpha is also set.\n",
+        "  Use estimate_alpha alone; optimize_alpha will be removed in a ",
+        "future release."
+      ),
+      .frequency = "once",
+      .frequency_id = "tidylda_optimize_alpha_both"
+    )
+    return(estimate_alpha)
+  }
+
+  rlang::warn(
+    paste0(
+      "optimize_alpha is deprecated; optimize_alpha = TRUE now means ",
+      "estimate_alpha = 1.\n",
+      "  That runs Minka's fixed-point estimate of alpha every iteration. It ",
+      "differs from the\n",
+      "  pre-0.1.0 behaviour, which rescaled alpha by topic size and kept its ",
+      "sum fixed.\n",
+      "  optimize_alpha will be removed in a future release."
+    ),
+    .frequency = "once",
+    .frequency_id = "tidylda_optimize_alpha_mapped"
+  )
+
+  1
+}
+
 #' Construct a new object of class \code{tidylda}
 #' @keywords internal
 #' @description
@@ -654,9 +758,9 @@ counts_cv <- function(object) {
 #'   or update)? Defaults to \code{FALSE}
 #' @param alpha output of \code{\link[tidylda]{format_alpha}}
 #' @param eta output of \code{\link[tidylda]{format_eta}}
-#' @param optimize_alpha deprecated and ignored, retained so that callers
-#'   passing it keep working. If \code{is_prediction = TRUE}, this argument is
-#'   ignored.
+#' @param estimate_alpha the rate at which \code{alpha} was re-estimated; any
+#'   value above 0 means \code{alpha} is returned as a named vector. If
+#'   \code{is_prediction = TRUE}, this argument is ignored.
 #' @param calc_r2 did the user want to calculate R-squared when calculating the
 #'   the model? If \code{is_prediction = TRUE}, this argument is ignored.
 #' @param calc_likelihood did you calculate the log likelihood when making a call
@@ -678,13 +782,20 @@ counts_cv <- function(object) {
 #'     P(topic|token), calculated using Bayes's rule.
 #'     See \code{\link[tidylda]{calc_lambda}}.
 #'
-#'   \code{alpha} is the prior for topics over documents. It is what the user
-#'     passed when calling \code{\link[tidylda]{tidylda}}, formatted as a
-#'     \code{k}-length numeric vector; the sampler does not modify it.
+#'   \code{alpha} is the prior for topics over documents: what the user passed,
+#'     or its final estimate when \code{estimate_alpha > 0}. A scalar stays a
+#'     scalar unless it was estimated, in which case it is a named
+#'     \code{k}-length vector.
 #'
-#'   \code{eta} is the prior for tokens over topics. This is what the user passed
-#'     when calling \code{\link[tidylda]{tidylda}}: a numeric scalar stays a
+#'   \code{eta} is the prior for tokens over topics: what the user passed, or
+#'     its final estimate when \code{estimate_eta > 0}. A numeric scalar stays a
 #'     scalar, and a matrix prior is a \code{k} by \code{ncol(dtm)} matrix.
+#'
+#'   \code{hyperparameter_trace} is a \code{\link[tibble]{tibble}} with one row
+#'     per hyperparameter update: \code{iteration}, \code{alpha_sum} (the sum
+#'     of \code{alpha}) and \code{eta_magnitude} (the mean row sum of
+#'     \code{eta} over the topics whose magnitude is estimated, or over all
+#'     topics when it is not). \code{NULL} when no estimation was requested.
 #'
 #'   \code{counts} is a list of two matrices holding the token-topic counts the
 #'     sampler ended on. \code{Cd} is a dense matrix of documents by topics.
@@ -739,7 +850,7 @@ new_tidylda <- function(
   is_prediction = FALSE,
   alpha = NULL, 
   eta = NULL,
-  optimize_alpha = NULL, 
+  estimate_alpha = 0,
   calc_r2 = NULL,
   calc_likelihood = NULL, 
   call = NULL,
@@ -843,9 +954,13 @@ new_tidylda <- function(
     
     # alpha
     
-    if (alpha$alpha_class == "scalar" & !optimize_alpha) {
+    # An estimated alpha is asymmetric after its first update, so it comes back
+    # as a vector whatever the user passed.
+    alpha_estimated <- isTRUE(estimate_alpha > 0)
+
+    if (alpha$alpha_class == "scalar" & !alpha_estimated) {
       alpha_out <- lda$alpha[1]
-    } else if (alpha$alpha_class == "vector" | optimize_alpha) {
+    } else if (alpha$alpha_class == "vector" | alpha_estimated) {
       alpha_out <- lda$alpha
       
       names(alpha_out) <- rownames(beta)
@@ -936,6 +1051,17 @@ new_tidylda <- function(
     # a little cleanup here
     if (!calc_likelihood) {
       result$log_likelihood <- NULL
+    }
+
+    # Hyperparameter estimation trace. Added only when estimation ran, so a
+    # model fitted with the defaults has exactly the slots it always had.
+    trace <- lda$hyper_trace
+    if (!is.null(trace) && ncol(trace) > 0) {
+      result$hyperparameter_trace <- as_tibble(data.frame(
+        iteration = as.integer(trace[1, ]),
+        alpha_sum = trace[2, ],
+        eta_magnitude = trace[3, ]
+      ))
     }
   }
   

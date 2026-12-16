@@ -12,9 +12,25 @@ Rcpp::Rostream<true>&  Rcpp::Rcout = Rcpp::Rcpp_cout_get();
 Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
+// minka_estimators_cpp
+Rcpp::List minka_estimators_cpp(const IntegerMatrix& Cd, const NumericVector& alpha, const IntegerMatrix& Cv, const NumericMatrix& shape, double s, const LogicalVector& estimate);
+RcppExport SEXP _tidylda_minka_estimators_cpp(SEXP CdSEXP, SEXP alphaSEXP, SEXP CvSEXP, SEXP shapeSEXP, SEXP sSEXP, SEXP estimateSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const IntegerMatrix& >::type Cd(CdSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type alpha(alphaSEXP);
+    Rcpp::traits::input_parameter< const IntegerMatrix& >::type Cv(CvSEXP);
+    Rcpp::traits::input_parameter< const NumericMatrix& >::type shape(shapeSEXP);
+    Rcpp::traits::input_parameter< double >::type s(sSEXP);
+    Rcpp::traits::input_parameter< const LogicalVector& >::type estimate(estimateSEXP);
+    rcpp_result_gen = Rcpp::wrap(minka_estimators_cpp(Cd, alpha, Cv, shape, s, estimate));
+    return rcpp_result_gen;
+END_RCPP
+}
 // fit_lda_warp
-Rcpp::List fit_lda_warp(const arma::sp_mat& dtm_in, const IntegerMatrix& Cd_start, const std::vector<double>& alpha_in, const NumericMatrix& eta_in, const std::size_t& iterations, const int& burnin, const bool& calc_likelihood, const NumericMatrix& Beta_in, const bool& freeze_topics, const std::size_t& likelihood_every, const std::size_t& mh_steps, const std::size_t& threads, const bool& verbose);
-RcppExport SEXP _tidylda_fit_lda_warp(SEXP dtm_inSEXP, SEXP Cd_startSEXP, SEXP alpha_inSEXP, SEXP eta_inSEXP, SEXP iterationsSEXP, SEXP burninSEXP, SEXP calc_likelihoodSEXP, SEXP Beta_inSEXP, SEXP freeze_topicsSEXP, SEXP likelihood_everySEXP, SEXP mh_stepsSEXP, SEXP threadsSEXP, SEXP verboseSEXP) {
+Rcpp::List fit_lda_warp(const arma::sp_mat& dtm_in, const IntegerMatrix& Cd_start, const std::vector<double>& alpha_in, const NumericMatrix& eta_in, const std::size_t& iterations, const int& burnin, const bool& calc_likelihood, const NumericMatrix& Beta_in, const bool& freeze_topics, const std::size_t& likelihood_every, const std::size_t& mh_steps, const std::size_t& threads, const bool& verbose, const std::size_t& estimate_alpha, const std::size_t& estimate_eta, Rcpp::Nullable<Rcpp::LogicalVector> eta_estimate_topics);
+RcppExport SEXP _tidylda_fit_lda_warp(SEXP dtm_inSEXP, SEXP Cd_startSEXP, SEXP alpha_inSEXP, SEXP eta_inSEXP, SEXP iterationsSEXP, SEXP burninSEXP, SEXP calc_likelihoodSEXP, SEXP Beta_inSEXP, SEXP freeze_topicsSEXP, SEXP likelihood_everySEXP, SEXP mh_stepsSEXP, SEXP threadsSEXP, SEXP verboseSEXP, SEXP estimate_alphaSEXP, SEXP estimate_etaSEXP, SEXP eta_estimate_topicsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -31,13 +47,17 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const std::size_t& >::type mh_steps(mh_stepsSEXP);
     Rcpp::traits::input_parameter< const std::size_t& >::type threads(threadsSEXP);
     Rcpp::traits::input_parameter< const bool& >::type verbose(verboseSEXP);
-    rcpp_result_gen = Rcpp::wrap(fit_lda_warp(dtm_in, Cd_start, alpha_in, eta_in, iterations, burnin, calc_likelihood, Beta_in, freeze_topics, likelihood_every, mh_steps, threads, verbose));
+    Rcpp::traits::input_parameter< const std::size_t& >::type estimate_alpha(estimate_alphaSEXP);
+    Rcpp::traits::input_parameter< const std::size_t& >::type estimate_eta(estimate_etaSEXP);
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::LogicalVector> >::type eta_estimate_topics(eta_estimate_topicsSEXP);
+    rcpp_result_gen = Rcpp::wrap(fit_lda_warp(dtm_in, Cd_start, alpha_in, eta_in, iterations, burnin, calc_likelihood, Beta_in, freeze_topics, likelihood_every, mh_steps, threads, verbose, estimate_alpha, estimate_eta, eta_estimate_topics));
     return rcpp_result_gen;
 END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_tidylda_fit_lda_warp", (DL_FUNC) &_tidylda_fit_lda_warp, 13},
+    {"_tidylda_minka_estimators_cpp", (DL_FUNC) &_tidylda_minka_estimators_cpp, 6},
+    {"_tidylda_fit_lda_warp", (DL_FUNC) &_tidylda_fit_lda_warp, 16},
     {NULL, NULL, 0}
 };
 

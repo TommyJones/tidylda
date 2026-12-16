@@ -1,5 +1,38 @@
 # tidylda (development version)
 
+## New features
+
+* **Minka fixed-point estimation of the priors, as in MALLET.** `tidylda()`
+    and `refit()` gain `estimate_alpha` and `estimate_eta`. Both default to
+    `0`, which changes nothing: output is bit-identical to the previous
+    version under the same seed. A positive whole number `t` re-estimates
+    that prior every `t` iterations.
+    * `estimate_alpha` estimates `alpha` as a full asymmetric vector, using
+      MALLET's histogram form of the update. A scalar `alpha` comes back as a
+      vector. Each entry is kept at or above `1e-6`, because zero cannot
+      recover under the update.
+    * `estimate_eta` estimates only the *magnitude* of `eta`. Each topic keeps
+      the shape of the `eta` it was given, and one magnitude is shared across
+      topics. Estimating every entry would mean `ncol(data)` parameters per
+      topic, each from a single draw.
+    * Updates stop at `burnin` when `burnin > -1`, so the averaged posterior
+      is computed under one fixed set of priors.
+    * In `refit()`, `estimate_alpha` updates every topic, transferred and new.
+      `estimate_eta` updates only the topics added by `additional_k`: the
+      transferred topics' `eta` encodes `prior_weight` and is never changed.
+      With `additional_k = 0`, `estimate_eta` has no effect and warns.
+    * A new `hyperparameter_trace` slot records the iteration, the sum of
+      `alpha` and the magnitude of `eta` at each update, for checking
+      convergence. It is absent when no estimation was requested.
+    * Results stay identical at any thread count.
+
+* **`optimize_alpha = TRUE` now means `estimate_alpha = 1`**, with a
+    once-per-session deprecation warning, instead of being ignored. Before
+    0.1.0 it rescaled `alpha` by topic size every iteration while holding its
+    sum fixed; Minka's update estimates both the shape and the sum. If both
+    are given, `estimate_alpha` is used. `optimize_alpha` will be removed in a
+    future release.
+
 ## Bug fixes
 
 * **`refit()` with `prior_weight = NA` no longer drops the added topics'

@@ -56,6 +56,15 @@ BENCH_HP <- list(
   )
 )
 
+# Minka estimation arms (roadmap 6.9). `warp-fixed` is `warp` re-run on the
+# current code, priors fixed; `warp-minka` is identical except that alpha and
+# eta's magnitude are re-estimated every 10 iterations until burnin. Running
+# both on the same seeds and build makes the comparison paired: they share an
+# initial state, and differ only from the first update on.
+BENCH_HP[["warp-fixed"]] <- BENCH_HP$warp
+BENCH_HP[["warp-minka"]] <- c(BENCH_HP$warp,
+                              list(estimate_alpha = 10, estimate_eta = 10))
+
 #' Hyperparameters for one engine
 bench_hp <- function(engine) {
   if (is.null(BENCH_HP[[engine]])) stop("No hyperparameters defined for engine '", engine, "'")
@@ -254,7 +263,7 @@ fit_once <- function(dtm, k, seed, hp = bench_hp("warp")) {
     verbose         = FALSE
   )
   # Engine-specific extras travel through tidylda()'s dots.
-  for (nm in c("mh_steps", "likelihood_every")) {
+  for (nm in c("mh_steps", "likelihood_every", "estimate_alpha", "estimate_eta")) {
     if (!is.null(hp[[nm]])) args[[nm]] <- hp[[nm]]
   }
 
@@ -263,7 +272,16 @@ fit_once <- function(dtm, k, seed, hp = bench_hp("warp")) {
   list(
     metrics = dplyr::bind_cols(
       extract_metrics(model),
-      tibble::tibble(elapsed_sec = unname(elapsed[["elapsed"]]))
+      tibble::tibble(
+        elapsed_sec = unname(elapsed[["elapsed"]]),
+        # The priors the fit ended with: estimated, or the inputs if fixed.
+        alpha_sum = sum(model$alpha) * if (length(model$alpha) == 1) k else 1,
+        eta_magnitude = if (length(model$eta) == 1) {
+          model$eta * ncol(dtm)
+        } else {
+          sum(model$eta) / if (is.matrix(model$eta)) nrow(model$eta) else 1
+        }
+      )
     ),
     log_likelihood = model$log_likelihood
   )
@@ -553,7 +571,9 @@ min_detectable_diff <- function(x_base, n_new, alpha = BENCH_ALPHA, power = 0.8)
 #' The commit the working tree is on, for recording in results
 git_head <- function(repo = ".") {
   out <- try(
-    system2("git", c("-C", repo, "rev-parse", "--short", "HEAD"),
+    # shQuote: system2() pastes arguments into a shell command, so a repo path
+    # with spaces (an iCloud checkout) otherwise splits and git fails silently.
+    system2("git", c("-C", shQuote(repo), "rev-parse", "--short", "HEAD"),
             stdout = TRUE, stderr = FALSE),
     silent = TRUE
   )

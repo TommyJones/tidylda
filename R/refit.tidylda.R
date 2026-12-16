@@ -11,8 +11,8 @@
 #' @param additional_k Integer number of topics to add, defaults to 0.
 #' @param additional_eta_sum Numeric magnitude of prior for additional topics.
 #'        Ignored if \code{additional_k} is 0. Defaults to 250.
-#' @param optimize_alpha Deprecated as of version 0.1.0 and ignored. See
-#'        \code{\link[tidylda]{tidylda}}.
+#' @param optimize_alpha Deprecated. \code{TRUE} is mapped to
+#'        \code{estimate_alpha = 1}. See \code{\link[tidylda]{tidylda}}.
 #' @param calc_likelihood Logical. Do you want to calculate the log likelihood every iteration?
 #'        Useful for assessing convergence. Defaults to \code{FALSE}.
 #' @param calc_r2 Logical. Do you want to calculate R-squared after the model is trained?
@@ -26,6 +26,14 @@
 #'        iteration. Defaults to 10. See \code{\link[tidylda]{tidylda}}.
 #' @param mh_steps Integer. Metropolis-Hastings proposals per token per pass.
 #'        Defaults to 1. See \code{\link[tidylda]{tidylda}}.
+#' @param estimate_alpha Non-negative whole number. \code{0}, the default,
+#'        keeps \code{alpha} fixed. A positive value \code{t} re-estimates
+#'        \code{alpha} for every topic, transferred and new, every \code{t}
+#'        iterations. See Details, below, and \code{\link[tidylda]{tidylda}}.
+#' @param estimate_eta Non-negative whole number. \code{0}, the default, keeps
+#'        \code{eta} fixed. A positive value \code{t} re-estimates the
+#'        magnitude of \code{eta} for the topics added by \code{additional_k}
+#'        only. See Details, below.
 #' @param ... Additional arguments, currently unused
 #' @return Returns an S3 object of class c("tidylda").
 #' @details
@@ -74,6 +82,22 @@
 #'   the same value for their prior.) New entries to \code{eta} have a shape 
 #'   from the average of all previous topics in \code{eta} and scaled by
 #'   \code{additional_eta_sum}.
+#'
+#'   \strong{Estimating the priors.} \code{estimate_alpha} and
+#'   \code{estimate_eta} work as in \code{\link[tidylda]{tidylda}}, with two
+#'   rules specific to updating a model:
+#'
+#'   \code{estimate_alpha} re-estimates \code{alpha} for \emph{all} topics,
+#'   transferred and new alike. A new corpus can have a different average topic
+#'   distribution from the one the base model was fit on.
+#'
+#'   \code{estimate_eta} re-estimates only the topics added by
+#'   \code{additional_k}: one magnitude, shared by the new topics and
+#'   starting from \code{additional_eta_sum}. The transferred topics' \code{eta}
+#'   is never changed, whatever \code{prior_weight} is, because its magnitude
+#'   is what \code{prior_weight} sets; estimating it would override that
+#'   choice. With \code{additional_k = 0} there is nothing to estimate, so
+#'   \code{estimate_eta} has no effect and gives a warning.
 #' @export
 #' @examples
 #' \donttest{
@@ -133,6 +157,8 @@ refit.tidylda <- function(
     verbose = TRUE,
     likelihood_every = 10,
     mh_steps = 1,
+    estimate_alpha = 0,
+    estimate_eta = 0,
     ...
 ) {
   
@@ -140,6 +166,29 @@ refit.tidylda <- function(
   mc <- match.call()
   
   ### Check inputs are of correct dimensionality ----
+
+  # Checked first, before the DTM is converted or anything is initialized.
+  validate_estimate_rate(estimate_alpha, "estimate_alpha")
+  validate_estimate_rate(estimate_eta, "estimate_eta")
+
+  estimate_alpha <- map_optimize_alpha(optimize_alpha, estimate_alpha)
+
+  warn_estimate_rate(estimate_alpha, "estimate_alpha", iterations, burnin)
+  warn_estimate_rate(estimate_eta, "estimate_eta", iterations, burnin)
+
+  # Only topics added by additional_k have their eta magnitude estimated (the
+  # transferred topics' magnitude encodes prior_weight). With none added, the
+  # argument does nothing, and silently doing nothing would mislead.
+  if (estimate_eta > 0 && is.numeric(additional_k) && length(additional_k) >= 1 &&
+      !is.na(additional_k[1]) && floor(additional_k[1]) < 1) {
+    warning(
+      "estimate_eta has no effect because additional_k = 0. refit() estimates ",
+      "eta only for added topics; the transferred topics' eta is set by ",
+      "prior_weight and is never re-estimated.",
+      call. = FALSE
+    )
+    estimate_eta <- 0
+  }
   
   # iterations and burnin acceptable?
   if (burnin >= iterations) {
@@ -209,10 +258,6 @@ refit.tidylda <- function(
   
   if (!is.logical(return_data)) {
     stop("return_data must be logical")
-  }
-  
-  if (! is.logical(optimize_alpha)) {
-    stop("optimize_alpha must be logical")
   }
   
   ### Pull out objects used for update ----
@@ -396,7 +441,14 @@ refit.tidylda <- function(
     likelihood_every = as.integer(likelihood_every),
     mh_steps = as.integer(mh_steps),
     threads = as.integer(threads),
-    verbose = verbose
+    verbose = verbose,
+    estimate_alpha = as.integer(estimate_alpha),
+    estimate_eta = as.integer(estimate_eta),
+    # transferred topics first, then the additional_k new ones (rbind above)
+    eta_estimate_topics = c(
+      rep(FALSE, nrow(beta_initial) - additional_k),
+      rep(TRUE, additional_k)
+    )
   )
   
   ### Format output correctly ----
@@ -407,7 +459,7 @@ refit.tidylda <- function(
     is_prediction = FALSE,
     alpha = alpha, 
     eta = eta,
-    optimize_alpha = optimize_alpha, 
+    estimate_alpha = estimate_alpha,
     calc_r2 = calc_r2,
     calc_likelihood = calc_likelihood,
     call = mc, 

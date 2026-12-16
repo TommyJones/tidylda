@@ -67,6 +67,7 @@
 #include "warp_corpus.h"
 #include "warp_eta.h"
 #include "warp_init_sample.h"
+#include "warp_hyper.h"
 #include "matrix_conversions.h"
 
 using namespace Rcpp;
@@ -107,6 +108,13 @@ uint64_t draw_master_seed() {
 //' @param threads int, number of worker threads. Results are identical at any
 //'   thread count (D12), so this trades wall clock for cores and nothing else
 //' @param verbose bool, show a progress bar?
+//' @param estimate_alpha int, run Minka's fixed-point update of alpha every
+//'   this many iterations (at 1-based iterations t, 2t, ...). 0 is off. Updates
+//'   stop at \code{burnin} when \code{burnin > -1}.
+//' @param estimate_eta int, as \code{estimate_alpha}, for the pooled magnitude
+//'   of eta over the topics flagged in \code{eta_estimate_topics}.
+//' @param eta_estimate_topics logical vector of length K, or NULL for all
+//'   topics: which topics' eta magnitude is estimated.
 //' @return Returns a list of counts and diagnostics. \code{Cd} and
 //'   \code{Cd_mean} are documents by topics; \code{Cv} and \code{Cv_mean} are
 //'   words by topics (D17). Only the pair the caller can use is materialized:
@@ -126,7 +134,10 @@ Rcpp::List fit_lda_warp(
     const std::size_t&                            likelihood_every = 10,
     const std::size_t&                            mh_steps = 1,
     const std::size_t&                            threads = 1,
-    const bool&                                   verbose = true
+    const bool&                                   verbose = true,
+    const std::size_t&                            estimate_alpha = 0,
+    const std::size_t&                            estimate_eta = 0,
+    Rcpp::Nullable<Rcpp::LogicalVector>           eta_estimate_topics = R_NilValue
 ) {
 
   const std::size_t K = alpha_in.size();
@@ -137,6 +148,9 @@ Rcpp::List fit_lda_warp(
   if (mh_steps < 1) stop("mh_steps must be at least 1");
   if (burnin >= 0 && static_cast<std::size_t>(burnin) >= iterations) {
     stop("burnin must be less than iterations");
+  }
+  if (freeze_topics && (estimate_alpha > 0 || estimate_eta > 0)) {
+    stop("hyperparameter estimation is not available with frozen topics");
   }
 
   // =========================================================================
@@ -268,7 +282,9 @@ Rcpp::List fit_lda_warp(
   }
 
   // ---- priors ----
-  const std::vector<double> alpha = alpha_in;
+  // Not const: Minka estimation (warp_hyper.h) updates both priors in place.
+  // When estimate_alpha and estimate_eta are 0, neither is ever touched.
+  std::vector<double> alpha = alpha_in;
   double alpha_bar = 0.0;
   for (std::size_t k = 0; k < K; k++) alpha_bar += alpha[k];
 
@@ -277,7 +293,7 @@ Rcpp::List fit_lda_warp(
   // D20: a 1 x 1 eta_in means the user passed a scalar, and format_eta() did not
   // materialize K x V for it. Scalar mode holds one K-length array instead.
   const bool eta_is_scalar = (eta_in.nrow() == 1 && eta_in.ncol() == 1);
-  const Eta eta =
+  Eta eta =
       freeze_topics   ? Eta(nullptr, 0, 0)
       : eta_is_scalar ? Eta(static_cast<double>(eta_in(0, 0)), K, V)
                       : Eta(eta_in.begin(), K, V);
@@ -289,10 +305,50 @@ Rcpp::List fit_lda_warp(
 
   // D19: alias table over alpha for the doc-proposal's prior branch. That
   // branch must draw proportional to alpha_k, which a uniform draw achieves only
-  // when alpha is symmetric -- and tidylda permits a vector. Built once, since
-  // D7 removed optimize_alpha and alpha is fixed for the run.
+  // when alpha is symmetric -- and tidylda permits a vector. alpha is fixed
+  // between hyperparameter updates (D7 as amended), so this is built once and
+  // rebuilt only on iterations where alpha is re-estimated.
   AliasTable alpha_alias;
   alpha_alias.setup(alpha);
+
+  // ---- Minka hyperparameter estimation (warp_hyper.h) ----
+  //
+  // Which topics' eta magnitude is estimated. tidylda() estimates all of them;
+  // refit() only those added by additional_k, because a transferred topic's
+  // magnitude encodes prior_weight and estimating it would override that.
+  std::vector<bool> eta_est(K, true);
+  if (eta_estimate_topics.isNotNull()) {
+    Rcpp::LogicalVector m(eta_estimate_topics);
+    if (static_cast<std::size_t>(m.size()) != K)
+      stop("eta_estimate_topics must have one entry per topic");
+    for (std::size_t k = 0; k < K; k++) eta_est[k] = (m[k] == TRUE);
+  }
+  std::size_t n_eta_est = 0;
+  for (std::size_t k = 0; k < K; k++) n_eta_est += eta_est[k] ? 1 : 0;
+
+  // Scalar eta is a flat shape shared by every topic, so a pooled magnitude
+  // keeps it scalar -- but only if every topic is pooled together.
+  if (estimate_eta > 0 && eta_is_scalar && n_eta_est != K) {
+    stop("a scalar eta can only be estimated across all topics");
+  }
+
+  // Shape and magnitude bookkeeping. A row's shape m_k = eta_in[k, ] / row0[k]
+  // is never changed; only factor[k] moves, and the prior is always rebuilt as
+  // eta_in * factor from the original doubles (Eta::rescale_rows).
+  std::vector<double> eta_row0((estimate_eta > 0 && !eta_is_scalar) ? K : 0, 0.0);
+  std::vector<double> eta_factor(eta_row0.size(), 1.0);
+  double eta_scalar_value = eta_is_scalar ? static_cast<double>(eta_in(0, 0)) : 0.0;
+  if (!eta_row0.empty()) {
+    const double* e = eta_in.begin();
+    for (std::size_t v = 0; v < V; v++)
+      for (std::size_t k = 0; k < K; k++) eta_row0[k] += e[v * K + k];
+  }
+  bool eta_was_estimated = false;
+
+  // The trace: (1-based iteration, alpha_0, eta magnitude) at every update.
+  // The magnitude is the mean row sum over the topics being estimated, or over
+  // all topics when eta is not estimated.
+  std::vector<double> hyper_trace;
 
   // ---- counts ----
   // Cd is document-major, Cv is WORD-major internally so that the K counts for
@@ -499,6 +555,139 @@ Rcpp::List fit_lda_warp(
       }
     }
     });
+
+    // -----------------------------------------------------------------------
+    // HYPERPARAMETER UPDATE (Minka), at the doc -> word boundary
+    // -----------------------------------------------------------------------
+    // Runs at 1-based iterations t, 2t, 3t, ... and never inside the averaging
+    // window: with burnin > -1 the posterior means average post-burnin counts,
+    // and they must all come from one fixed (alpha, eta). Updates therefore stop
+    // at iteration `burnin` (D22).
+    //
+    // WHY HERE, AND WHAT IT HAS TO REPAIR (D21).
+    //
+    // State at this boundary: C_doc is exact -- the doc pass rebuilt it and kept
+    // it in step with every acceptance (D10) -- and C_k is exact. C_word is
+    // STALE: the doc pass moved tokens and C_word is only rebuilt by the word
+    // pass. So before eta is estimated, C_word is rebuilt from old_z, and then
+    // all three count views describe the same assignment.
+    //
+    // Every token now holds a pending DOC-proposal, drawn from
+    // q_d ~ C_doc + alpha_OLD. The word pass resolves it with pi_d, whose
+    // cancellation assumes q_d used the CURRENT alpha. So if alpha changes here
+    // the pending proposals are redrawn under the new alpha; otherwise one round
+    // of MH would target the wrong distribution. Changing eta here needs no
+    // repair: q_d does not involve eta, and the word pass rebuilds q_w with it.
+    {
+      const std::size_t it1 = t + 1;
+      const bool in_window =
+          (burnin < 0) || (it1 <= static_cast<std::size_t>(burnin));
+      const bool do_alpha =
+          estimate_alpha > 0 && in_window && it1 % estimate_alpha == 0;
+      const bool do_eta =
+          estimate_eta > 0 && n_eta_est > 0 && in_window && it1 % estimate_eta == 0;
+
+      if (do_alpha) {
+        const AlphaHistograms h =
+            build_alpha_histograms(Cd.data(), doc_len.data(), D, K);
+        minka_alpha(h, alpha);
+
+        alpha_bar = 0.0;
+        for (std::size_t k = 0; k < K; k++) alpha_bar += alpha[k];
+        alpha_alias.setup(alpha);
+        if (calc_likelihood)
+          for (std::size_t k = 0; k < K; k++) lg_alpha[k] = lgamma(alpha[k]);
+
+        // Redraw the pending doc-proposals from q_d under the new alpha: the
+        // same draw as doc-pass step 2, on its own stream (Pass::hyper) so it
+        // shares no uniforms with the doc pass and stays thread-count
+        // invariant (D12).
+        run_parallel([&](int c) {
+          for (std::size_t d = chunk_lo(D, c); d < chunk_hi(D, c); d++) {
+            Xoshiro256pp rng = work_item_rng(master, t, Pass::hyper, d);
+            const token_t begin = corpus.doc_begin(d);
+            const token_t end   = corpus.doc_end(d);
+            const std::size_t Ld = end - begin;
+            if (Ld == 0) continue;
+            const double p_position =
+                static_cast<double>(Ld) / (static_cast<double>(Ld) + alpha_bar);
+            for (token_t i = begin; i < end; i++) {
+              for (std::size_t m = 0; m < mh_steps; m++) {
+                if (rng.unif() < p_position) {
+                  corpus.proposal(i, m) = corpus.old_z(begin + rng.below(Ld));
+                } else {
+                  corpus.proposal(i, m) =
+                      static_cast<topic_t>(alpha_alias.sample(rng.unif(), rng.unif()));
+                }
+              }
+            }
+          }
+        });
+      }
+
+      if (do_eta) {
+        // Bring C_word up to date with old_z (see above).
+        std::fill(Cv.begin(), Cv.end(), 0);
+        for (token_t i = 0; i < N; i++)
+          Cv[corpus.word_of(i) * K + corpus.old_z(i)]++;
+
+        if (eta_is_scalar) {
+          // Flat shape: m_kv = 1/V everywhere, eta per entry = s / V.
+          const double s0 = eta_scalar_value * static_cast<double>(V);
+          const double s1 = minka_eta_magnitude(
+              Cv.data(), Ck.data(), V, K, eta_est,
+              [](std::size_t, std::size_t) { return 0.0; }, true, s0);
+          eta_scalar_value = s1 / static_cast<double>(V);
+          eta.set_scalar(eta_scalar_value);
+        } else {
+          double s0 = 0.0;
+          for (std::size_t k = 0; k < K; k++)
+            if (eta_est[k]) s0 += eta_row0[k] * eta_factor[k];
+          s0 /= static_cast<double>(n_eta_est);
+
+          const double* e = eta_in.begin();
+          const double* row0 = eta_row0.data();
+          const double s1 = minka_eta_magnitude(
+              Cv.data(), Ck.data(), V, K, eta_est,
+              [e, row0, K](std::size_t v, std::size_t k) {
+                return row0[k] > 0.0 ? e[v * K + k] / row0[k] : 0.0;
+              },
+              false, s0);
+
+          for (std::size_t k = 0; k < K; k++)
+            if (eta_est[k] && eta_row0[k] > 0.0) eta_factor[k] = s1 / eta_row0[k];
+          eta.rescale_rows(e, eta_factor);
+        }
+        eta_was_estimated = true;
+
+        if (calc_likelihood) {
+          if (eta.is_scalar()) {
+            const float* ev = eta.column(0);
+            for (std::size_t k = 0; k < K; k++) lg_eta[k] = lgamma(static_cast<double>(ev[k]));
+          } else {
+            for (std::size_t v = 0; v < V; v++) {
+              const float* ev = eta.column(v);
+              for (std::size_t k = 0; k < K; k++)
+                lg_eta[v * K + k] = lgamma(static_cast<double>(ev[k]));
+            }
+          }
+        }
+      }
+
+      if (do_alpha || do_eta) {
+        double mag = 0.0;
+        std::size_t n_mag = 0;
+        for (std::size_t k = 0; k < K; k++) {
+          if (n_eta_est == 0 || estimate_eta == 0 || eta_est[k]) {
+            mag += eta.bar(k);
+            n_mag++;
+          }
+        }
+        hyper_trace.push_back(static_cast<double>(it1));
+        hyper_trace.push_back(alpha_bar);
+        hyper_trace.push_back(n_mag > 0 ? mag / static_cast<double>(n_mag) : 0.0);
+      }
+    }
 
     // -----------------------------------------------------------------------
     // WORD PASS: resolve doc-proposals, draw word-proposals
@@ -819,8 +1008,30 @@ Rcpp::List fit_lda_warp(
   for (std::size_t i = 0; i < n_eval; i++)
     for (std::size_t r = 0; r < 3; r++) ll_out(r, i) = log_likelihood[i * 3 + r];
 
-  // eta is not modified by the sampler, so hand back the input rather than
-  // spending a K x V copy on it.
+  // eta is not modified unless it was estimated, so in the ordinary case hand
+  // back the input rather than spending a K x V copy on it. When it was
+  // estimated, return it in double precision -- eta_in times each row's factor
+  // -- not the float copy the sampler used (D5), so it reads like an input.
+  NumericMatrix eta_out;
+  if (!eta_was_estimated) {
+    eta_out = eta_in;
+  } else if (eta_is_scalar) {
+    eta_out = NumericMatrix(1, 1);
+    eta_out(0, 0) = eta_scalar_value;
+  } else {
+    eta_out = NumericMatrix(K, V);
+    const double* e = eta_in.begin();
+    double* o = eta_out.begin();
+    for (std::size_t v = 0; v < V; v++)
+      for (std::size_t k = 0; k < K; k++) o[v * K + k] = e[v * K + k] * eta_factor[k];
+    // Keep the input's labels: refit() relies on topic and word names.
+    if (eta_in.hasAttribute("dimnames")) eta_out.attr("dimnames") = eta_in.attr("dimnames");
+  }
+
+  const std::size_t n_trace = hyper_trace.size() / 3;
+  NumericMatrix trace_out(3, n_trace);
+  for (std::size_t i = 0; i < n_trace; i++)
+    for (std::size_t r = 0; r < 3; r++) trace_out(r, i) = hyper_trace[i * 3 + r];
 
   return Rcpp::List::create(
     _["Cd"]             = Cd_out,
@@ -830,6 +1041,7 @@ Rcpp::List fit_lda_warp(
     _["Cv_mean"]        = Cv_mean,
     _["log_likelihood"] = ll_out,
     _["alpha"]          = alpha,
-    _["eta"]            = eta_in
+    _["eta"]            = eta_out,
+    _["hyper_trace"]    = trace_out
   );
 }

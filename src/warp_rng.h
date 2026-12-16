@@ -114,7 +114,11 @@ private:
 // two would share a stream, so a token's starting topic and its very first
 // proposal would be driven by the same uniform -- a correlation with no reason
 // to exist and no obvious symptom.
-enum class Pass : uint64_t { doc = 0, word = 1, init = 2 };
+//
+// `hyper` is the redraw of pending doc-proposals after an alpha update (Minka
+// estimation, warp_lda.cpp). It runs at the same iteration as that iteration's
+// doc pass, so it needs its own value for the same reason `init` does.
+enum class Pass : uint64_t { doc = 0, word = 1, init = 2, hyper = 3 };
 
 
 // The work-item seed of D12.

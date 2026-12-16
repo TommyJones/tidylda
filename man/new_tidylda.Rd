@@ -11,7 +11,7 @@ new_tidylda(
   is_prediction = FALSE,
   alpha = NULL,
   eta = NULL,
-  optimize_alpha = NULL,
+  estimate_alpha = 0,
   calc_r2 = NULL,
   calc_likelihood = NULL,
   call = NULL,
@@ -32,9 +32,9 @@ or update)? Defaults to \code{FALSE}}
 
 \item{eta}{output of \code{\link[tidylda]{format_eta}}}
 
-\item{optimize_alpha}{deprecated and ignored, retained so that callers
-passing it keep working. If \code{is_prediction = TRUE}, this argument is
-ignored.}
+\item{estimate_alpha}{the rate at which \code{alpha} was re-estimated; any
+value above 0 means \code{alpha} is returned as a named vector. If
+\code{is_prediction = TRUE}, this argument is ignored.}
 
 \item{calc_r2}{did the user want to calculate R-squared when calculating the
 the model? If \code{is_prediction = TRUE}, this argument is ignored.}
@@ -61,13 +61,20 @@ Returns an S3 object of class \code{tidylda} with the following slots:
     P(topic|token), calculated using Bayes's rule.
     See \code{\link[tidylda]{calc_lambda}}.
 
-  \code{alpha} is the prior for topics over documents. It is what the user
-    passed when calling \code{\link[tidylda]{tidylda}}, formatted as a
-    \code{k}-length numeric vector; the sampler does not modify it.
+  \code{alpha} is the prior for topics over documents: what the user passed,
+    or its final estimate when \code{estimate_alpha > 0}. A scalar stays a
+    scalar unless it was estimated, in which case it is a named
+    \code{k}-length vector.
 
-  \code{eta} is the prior for tokens over topics. This is what the user passed
-    when calling \code{\link[tidylda]{tidylda}}: a numeric scalar stays a
+  \code{eta} is the prior for tokens over topics: what the user passed, or
+    its final estimate when \code{estimate_eta > 0}. A numeric scalar stays a
     scalar, and a matrix prior is a \code{k} by \code{ncol(dtm)} matrix.
+
+  \code{hyperparameter_trace} is a \code{\link[tibble]{tibble}} with one row
+    per hyperparameter update: \code{iteration}, \code{alpha_sum} (the sum
+    of \code{alpha}) and \code{eta_magnitude} (the mean row sum of
+    \code{eta} over the topics whose magnitude is estimated, or over all
+    topics when it is not). \code{NULL} when no estimation was requested.
 
   \code{counts} is a list of two matrices holding the token-topic counts the
     sampler ended on. \code{Cd} is a dense matrix of documents by topics.

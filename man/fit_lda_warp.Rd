@@ -17,7 +17,10 @@ fit_lda_warp(
   likelihood_every = 10L,
   mh_steps = 1L,
   threads = 1L,
-  verbose = TRUE
+  verbose = TRUE,
+  estimate_alpha = 0L,
+  estimate_eta = 0L,
+  eta_estimate_topics = NULL
 )
 }
 \arguments{
@@ -50,6 +53,16 @@ when \code{freeze_topics = TRUE}}
 thread count (D12), so this trades wall clock for cores and nothing else}
 
 \item{verbose}{bool, show a progress bar?}
+
+\item{estimate_alpha}{int, run Minka's fixed-point update of alpha every
+this many iterations (at 1-based iterations t, 2t, ...). 0 is off. Updates
+stop at \code{burnin} when \code{burnin > -1}.}
+
+\item{estimate_eta}{int, as \code{estimate_alpha}, for the pooled magnitude
+of eta over the topics flagged in \code{eta_estimate_topics}.}
+
+\item{eta_estimate_topics}{logical vector of length K, or NULL for all
+topics: which topics' eta magnitude is estimated.}
 }
 \value{
 Returns a list of counts and diagnostics. \code{Cd} and

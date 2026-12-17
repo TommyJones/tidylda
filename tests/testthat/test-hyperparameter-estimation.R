@@ -277,7 +277,7 @@ test_that("estimation is identical at any thread count", {
             verbose = FALSE)
   }
   a <- fit(1)
-  b <- fit(4)
+  b <- fit(2) # CRAN allows checks at most 2 cores
   expect_identical(a$alpha, b$alpha)
   expect_identical(a$eta, b$eta)
   expect_identical(a$beta, b$beta)
@@ -318,12 +318,9 @@ test_that("the parallel eta update is identical at any thread count", {
                   verbose = FALSE, calc_likelihood = FALSE)
   rf <- function(threads) {
     set.seed(23)
-    # 50 documents on 4 threads triggers refit()'s small-corpus advice.
-    suppressWarnings(
-      refit(base, nih_sample_dtm[51:100, ], iterations = 6, additional_k = 5,
-            estimate_eta = 2, threads = threads, verbose = FALSE,
-            calc_likelihood = FALSE)
-    )
+    refit(base, nih_sample_dtm[51:100, ], iterations = 6, additional_k = 5,
+          estimate_eta = 2, threads = threads, verbose = FALSE,
+          calc_likelihood = FALSE)
   }
   a <- rf(1)
   b <- rf(4)

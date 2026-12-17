@@ -382,3 +382,26 @@ test_that("refit() keeps added topics' eta when prior_weight = NA", {
               prior_weight = NA, verbose = FALSE)
   expect_length(r0$eta, 1)
 })
+
+test_that("refit() neither limits nor warns about threads versus document count", {
+  # refit() used to stop() when threads exceeded nrow(new_data) and warn below
+  # 100 documents per thread. Both described the abandoned batched Gibbs
+  # sampler; warpLDA's results do not depend on the thread count (D12).
+  #
+  # One document, so 2 threads already exceeds the document count: CRAN allows
+  # checks at most 2 cores.
+  fit <- function(threads) {
+    set.seed(90210)
+    refit(
+      object = lda, new_data = d2[1, , drop = FALSE],
+      iterations = 20, burnin = 10,
+      threads = threads, verbose = FALSE
+    )
+  }
+
+  expect_no_warning(m2 <- fit(2))
+  m1 <- fit(1)
+
+  expect_identical(m2$beta, m1$beta)
+  expect_identical(m2$theta, m1$theta)
+})

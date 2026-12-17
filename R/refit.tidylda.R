@@ -241,18 +241,12 @@ refit.tidylda <- function(
   if (threads > 1)
     threads <- as.integer(max(floor(threads), 1)) # prevent any decimal inputs
   
-  if (threads > nrow(dtm)) {
-    stop("User-supplied threads argument greater than number of documents.\n",
-         "  Recommend setting threads such that nrow(dtm) / threads > 100,\n",
-         "  More documents on each processor is better.")
-  }
-  
-  if ((nrow(dtm) / threads < 100) & (threads > 1)) {
-    warning("  nrow(dtm) / threads < 100.\n",
-            "  If each processor has fewer than 100 documents, resulting model is likely\n",
-            "  to be a poor fit. More documents on each processor is better.")
-  }
-  
+  # No documents-per-thread warning and no threads <= nrow(dtm) bound, for the
+  # reasons given at the same spot in tidylda(): both described the abandoned
+  # batched Gibbs implementation. The warpLDA engine gives identical results at
+  # any thread count (D12), and its word pass parallelizes over the vocabulary,
+  # so a small batch of new documents is no reason to refuse threads.
+
   # are you being logical
   if (!is.logical(calc_r2)) {
     stop("calc_r2 must be logical")

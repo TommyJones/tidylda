@@ -110,25 +110,31 @@ minka_alpha_reference <- function(Cd, alpha, floor_value = 1e-6,
 # solves it differently on purpose: method = "root" brackets the root of g in
 # log s and calls uniroot(); method = "fixed" runs Minka's fixed point
 # s <- s A / B, to show it reaches the same root.
-minka_eta_g <- function(Cv, shape, s, estimate = rep(TRUE, ncol(Cv))) {
+minka_eta_g <- function(Cv, shape, s, estimate = rep(TRUE, ncol(Cv)),
+                        rho = rep(1, ncol(Cv))) {
+  # Topic k's prior is s * rho_k * shape[k, ]: one multiplier across topics
+  # that keep their relative totals rho_k (all ones: the plain pooled update).
   n_k <- colSums(Cv)
   a_sum <- 0
   for (k in which(estimate)) {
     nz <- which(Cv[, k] > 0 & shape[k, ] > 0)
-    a <- s * shape[k, nz]
-    a_sum <- a_sum + sum(shape[k, nz] * (digamma(Cv[nz, k] + a) - digamma(a)))
+    w <- rho[k] * shape[k, nz]
+    a <- s * w
+    a_sum <- a_sum + sum(w * (digamma(Cv[nz, k] + a) - digamma(a)))
   }
-  b_sum <- sum(digamma(n_k[estimate] + s) - digamma(s))
+  r <- rho[estimate]
+  b_sum <- sum(r * (digamma(n_k[estimate] + s * r) - digamma(s * r)))
   c(A = a_sum, B = b_sum)
 }
 
 minka_eta_reference <- function(Cv, shape, s, estimate = rep(TRUE, ncol(Cv)),
                                 method = c("root", "fixed"),
-                                tol = 1e-6, max_iter = 20) {
+                                tol = 1e-6, max_iter = 20,
+                                rho = rep(1, ncol(Cv))) {
   method <- match.arg(method)
   if (method == "fixed") {
     for (it in seq_len(max_iter)) {
-      ab <- minka_eta_g(Cv, shape, s, estimate)
+      ab <- minka_eta_g(Cv, shape, s, estimate, rho)
       new <- s * ab[["A"]] / ab[["B"]]
       rel <- abs(new - s) / s
       s <- new
@@ -137,7 +143,7 @@ minka_eta_reference <- function(Cv, shape, s, estimate = rep(TRUE, ncol(Cv)),
     return(s)
   }
   g <- function(u) {
-    ab <- minka_eta_g(Cv, shape, exp(u), estimate)
+    ab <- minka_eta_g(Cv, shape, exp(u), estimate, rho)
     ab[["A"]] - ab[["B"]]
   }
   lo <- log(s) - 1

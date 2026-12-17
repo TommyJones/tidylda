@@ -337,7 +337,10 @@ Rcpp::List fit_lda_warp(
 
   // Shape and magnitude bookkeeping. A row's shape m_k = eta_in[k, ] / row0[k]
   // is never changed; only factor[k] moves, and the prior is always rebuilt as
-  // eta_in * factor from the original doubles (Eta::rescale_rows).
+  // eta_in * factor from the original doubles (Eta::rescale_rows). Every
+  // estimated topic gets the SAME factor (D25), so the estimate is one
+  // multiplier on the eta the caller supplied and rows keep their relative
+  // totals.
   std::vector<double> eta_row0((estimate_eta > 0 && !eta_is_scalar) ? K : 0, 0.0);
   std::vector<double> eta_factor(eta_row0.size(), 1.0);
   double eta_scalar_value = eta_is_scalar ? static_cast<double>(eta_in(0, 0)) : 0.0;
@@ -345,6 +348,27 @@ Rcpp::List fit_lda_warp(
     const double* e = eta_in.begin();
     for (std::size_t v = 0; v < V; v++)
       for (std::size_t k = 0; k < K; k++) eta_row0[k] += e[v * K + k];
+  }
+  // rho_k = row0[k] / (mean of row0 over the estimated topics): topic k's share
+  // of the pooled magnitude (warp_hyper.h). Left empty -- all ones -- when the
+  // estimated rows have identical totals, as for a vector eta and for refit()'s
+  // added topics, so those cases compute exactly what they did before D25.
+  std::vector<double> eta_rho;
+  if (!eta_row0.empty() && n_eta_est > 0) {
+    bool equal = true;
+    double first = -1.0, total = 0.0;
+    for (std::size_t k = 0; k < K; k++) {
+      if (!eta_est[k]) continue;
+      if (first < 0.0) first = eta_row0[k];
+      else if (eta_row0[k] != first) equal = false;
+      total += eta_row0[k];
+    }
+    if (!equal) {
+      const double mean = total / static_cast<double>(n_eta_est);
+      eta_rho.assign(K, 1.0);
+      for (std::size_t k = 0; k < K; k++)
+        if (eta_est[k]) eta_rho[k] = eta_row0[k] / mean;
+    }
   }
   bool eta_was_estimated = false;
   // Whether the LAST eta update stopped at a bound of the magnitude (see
@@ -677,19 +701,26 @@ Rcpp::List fit_lda_warp(
 
           const double* e = eta_in.begin();
           const double* row0 = eta_row0.data();
-          auto shape = [e, row0, K](std::size_t v, std::size_t k) {
-            return row0[k] > 0.0 ? e[v * K + k] / row0[k] : 0.0;
+          const double* rho = eta_rho.empty() ? nullptr : eta_rho.data();
+          // The estimator's weight w_kv = rho_k m_kv (warp_hyper.h).
+          auto shape = [e, row0, rho, K](std::size_t v, std::size_t k) {
+            if (!(row0[k] > 0.0)) return 0.0;
+            const double m = e[v * K + k] / row0[k];
+            return rho ? rho[k] * m : m;
           };
           const EtaMagnitudeResult r = hyper_parallel
               ? minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
-                                    shape, false, s0, run_words, n_chunks)
+                                    shape, false, s0, run_words, n_chunks, rho)
               : minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
-                                    shape, false, s0, SerialWords{V}, 1);
+                                    shape, false, s0, SerialWords{V}, 1, rho);
           const double s1 = r.s;
           eta_at_bound = r.at_bound;
 
+          // Topic k's new total is s1 * rho_k, so factor[k] = s1 rho_k / row0[k]
+          // = s1 / mean(row0): the same multiplier for every estimated topic.
           for (std::size_t k = 0; k < K; k++)
-            if (eta_est[k] && eta_row0[k] > 0.0) eta_factor[k] = s1 / eta_row0[k];
+            if (eta_est[k] && eta_row0[k] > 0.0)
+              eta_factor[k] = rho ? s1 * rho[k] / eta_row0[k] : s1 / eta_row0[k];
           eta.rescale_rows(e, eta_factor);
         }
         eta_was_estimated = true;

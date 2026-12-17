@@ -141,8 +141,8 @@ Update an LDA model using warpLDA's Metropolis-Hastings sampler.
   distribution from the one the base model was fit on.
 
   \code{estimate_eta} re-estimates only the topics added by
-  \code{additional_k}: one magnitude, shared by the new topics and
-  starting from \code{additional_eta_sum}. The transferred topics' \code{eta}
+  \code{additional_k}: one multiplier on the new topics' \code{eta}, which
+  starts with each new topic's total at \code{additional_eta_sum}. The transferred topics' \code{eta}
   is never changed, whatever \code{prior_weight} is, because its magnitude
   is what \code{prior_weight} sets; estimating it would override that
   choice. With \code{additional_k = 0} there is nothing to estimate, so

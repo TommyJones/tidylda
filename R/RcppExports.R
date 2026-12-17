@@ -10,11 +10,13 @@
 #'   matrix means a flat shape (1 / V everywhere)
 #' @param s double, starting eta magnitude
 #' @param estimate LogicalVector, which topics' magnitude is estimated
+#' @param rho NumericVector, each topic's relative weight in the pooled
+#'   magnitude (topic k's prior total is s * rho_k); NULL means all ones
 #' @return list with the updated \code{alpha}, the updated magnitude \code{s},
 #'   the inner iterations each update used, and whether the magnitude stopped
 #'   at a bound
-minka_estimators_cpp <- function(Cd, alpha, Cv, shape, s, estimate) {
-    .Call(`_tidylda_minka_estimators_cpp`, Cd, alpha, Cv, shape, s, estimate)
+minka_estimators_cpp <- function(Cd, alpha, Cv, shape, s, estimate, rho = NULL) {
+    .Call(`_tidylda_minka_estimators_cpp`, Cd, alpha, Cv, shape, s, estimate, rho)
 }
 
 #' Local digamma and trigamma, as the engine uses them (testing only)

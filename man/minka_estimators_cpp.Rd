@@ -4,7 +4,7 @@
 \alias{minka_estimators_cpp}
 \title{Run the engine's Minka estimators on supplied counts (testing only)}
 \usage{
-minka_estimators_cpp(Cd, alpha, Cv, shape, s, estimate)
+minka_estimators_cpp(Cd, alpha, Cv, shape, s, estimate, rho = NULL)
 }
 \arguments{
 \item{Cd}{IntegerMatrix, documents by topics}
@@ -19,6 +19,9 @@ matrix means a flat shape (1 / V everywhere)}
 \item{s}{double, starting eta magnitude}
 
 \item{estimate}{LogicalVector, which topics' magnitude is estimated}
+
+\item{rho}{NumericVector, each topic's relative weight in the pooled
+magnitude (topic k's prior total is s * rho_k); NULL means all ones}
 }
 \value{
 list with the updated \code{alpha}, the updated magnitude \code{s},

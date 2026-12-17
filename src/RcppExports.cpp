@@ -13,8 +13,8 @@ Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
 // minka_estimators_cpp
-Rcpp::List minka_estimators_cpp(const IntegerMatrix& Cd, const NumericVector& alpha, const IntegerMatrix& Cv, const NumericMatrix& shape, double s, const LogicalVector& estimate);
-RcppExport SEXP _tidylda_minka_estimators_cpp(SEXP CdSEXP, SEXP alphaSEXP, SEXP CvSEXP, SEXP shapeSEXP, SEXP sSEXP, SEXP estimateSEXP) {
+Rcpp::List minka_estimators_cpp(const IntegerMatrix& Cd, const NumericVector& alpha, const IntegerMatrix& Cv, const NumericMatrix& shape, double s, const LogicalVector& estimate, Rcpp::Nullable<Rcpp::NumericVector> rho);
+RcppExport SEXP _tidylda_minka_estimators_cpp(SEXP CdSEXP, SEXP alphaSEXP, SEXP CvSEXP, SEXP shapeSEXP, SEXP sSEXP, SEXP estimateSEXP, SEXP rhoSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -24,7 +24,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const NumericMatrix& >::type shape(shapeSEXP);
     Rcpp::traits::input_parameter< double >::type s(sSEXP);
     Rcpp::traits::input_parameter< const LogicalVector& >::type estimate(estimateSEXP);
-    rcpp_result_gen = Rcpp::wrap(minka_estimators_cpp(Cd, alpha, Cv, shape, s, estimate));
+    Rcpp::traits::input_parameter< Rcpp::Nullable<Rcpp::NumericVector> >::type rho(rhoSEXP);
+    rcpp_result_gen = Rcpp::wrap(minka_estimators_cpp(Cd, alpha, Cv, shape, s, estimate, rho));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -67,7 +68,7 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_tidylda_minka_estimators_cpp", (DL_FUNC) &_tidylda_minka_estimators_cpp, 6},
+    {"_tidylda_minka_estimators_cpp", (DL_FUNC) &_tidylda_minka_estimators_cpp, 7},
     {"_tidylda_warp_polygamma_cpp", (DL_FUNC) &_tidylda_warp_polygamma_cpp, 1},
     {"_tidylda_fit_lda_warp", (DL_FUNC) &_tidylda_fit_lda_warp, 16},
     {NULL, NULL, 0}

@@ -80,7 +80,7 @@ repository root.
 | **Branch** | `minka` (from `main` at `bdf8f70`); the warpLDA project itself is merged and shipped |
 | **Base commit** | `bdf8f70` |
 | **Current phase** | Minka estimation of the priors, §6.9. Built and verified on `minka`; awaiting the maintainer's review before merging to `main` |
-| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement; then the eta update and $C^v$ rebuild parallelized by word |
+| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement; then the eta update and $C^v$ rebuild parallelized by word; then D25, eta estimated as one multiplier on the supplied prior |
 | **In flight** | Nothing. |
 
 **Next action:** maintainer review of `minka`, then merge to `main`. Open for
@@ -183,6 +183,7 @@ Settled. See §1 rule 3 before changing any of these.
 | D22 | Hyperparameter updates **stop at `burnin`** when `burnin > -1` | The post-burnin average must come from one fixed $(\boldsymbol\alpha, \boldsymbol\eta)$; updating through the window would average counts drawn under different priors. Decided by the maintainer 2026-12-16. A rate larger than `burnin` (or `iterations`) warns that no update will run | §6.9 |
 | D23 | `refit()` scope: **$\boldsymbol\alpha$ for all topics, $\boldsymbol\eta$ magnitude for added topics only** | $\boldsymbol\alpha$: a new corpus can have a different average topic distribution, so transferred and new topics alike are estimated from the first update, with **no protection window** for new ones -- they start with tokens from the informed initialization, so the "$n_{dk} = 0$ collapses at once" premise does not hold. $\boldsymbol\eta$: a transferred topic's magnitude encodes `prior_weight`; estimating it would override that choice, so it is never estimated, under any `prior_weight`, including NA. One pooled magnitude across the `additional_k` topics, starting from `additional_eta_sum`. With no added topics `estimate_eta` warns that it has no effect. Decided by the maintainer 2026-12-16 | §6.9 |
 | D24 | $\boldsymbol\eta$'s magnitude is solved by **safeguarded Newton in $\log s$**, not Minka's fixed point | Same stationarity equation, $A(s) = B(s)$, so the same estimate. Measured: the fixed point needed 11-17 inner iterations per update in `tidylda()` and hit the 20-iteration cap on *every* update in `refit()`, so `refit()`'s estimate lagged; Newton takes 3-4 from a warm start, to about 1e-14. The second derivative comes from the same reciprocal sums ($\sum 1/(a+i)^2$), so an iteration costs about 1.5x a fixed-point one. Safeguards: a sign bracket with bisection inside it; before the root is bracketed, factor-of-10 steps toward it where Newton is invalid and step doubling where Newton's steps stop shrinking (an unbounded maximum). $s$ is bounded above by $10^4 \times$ the estimated topics' tokens; stopping there warns (the data set no upper limit). With a partial topic mask (`refit()`) the relevant nonzeros are gathered once per update instead of rescanning $C^v$ each iteration. $\boldsymbol\alpha$ keeps MALLET's fixed point: it costs about 0.1 ms. Decided with the maintainer 2026-12-16 | §6.9 |
+| D25 | The eta estimate is **one multiplier on the supplied $\boldsymbol\eta$**, so a matrix prior keeps its rows' relative totals | Before: one pooled precision $s$ with $\boldsymbol\eta_k = s\,\mathbf m_k$, which kept each row's shape but ended every row at the same total. For expert-seeded topics a row's total *is* the expert's confidence in that topic, so equalizing them discarded the prior's meaning. Now $\boldsymbol\eta_k = s\,\rho_k\,\mathbf m_k$ with $\rho_k$ the row's original total over the mean total, fixed: still one parameter, and the update scales the whole matrix. When the estimated rows share a total -- scalar or vector $\boldsymbol\eta$, `refit()`'s added topics -- $\rho$ is all ones and the computation is bit-for-bit the previous one (verified against the prior build). Raised by the maintainer 2026-12-16 | §6.9 |
 
 ---
 
@@ -1333,15 +1334,16 @@ opposite directions on memory.
 **Built on branch `minka` from `main` at bdf8f70; not yet merged.** `tidylda()`
 and `refit()` gain `estimate_alpha` and `estimate_eta` (default 0, off). A
 positive whole number $t$ re-estimates at 1-based iterations $t, 2t, \ldots$,
-stopping at `burnin` (D22). Decisions: D7 (amended), D21, D22, D23, D24.
+stopping at `burnin` (D22). Decisions: D7 (amended), D21-D25.
 
 **What is estimated.** $\boldsymbol\alpha$ as a full asymmetric vector, by
 MALLET's histogram form of Minka's update -- per-topic histograms of $n_{dk}$ and
 one of $N_d$, with $\psi(n + a) - \psi(a) = \sum_{i<n} 1/(a+i)$ accumulated
 cumulatively, so an inner iteration costs $O(K \max N_d)$ and not $O(DK)$.
-$\boldsymbol\eta$ only in magnitude: each topic's shape is fixed and one pooled
-precision $s$ is estimated (Minka's fixed-mean likelihood, topics as the
-draws), solved by safeguarded Newton (D24). Inner loop: relative change below
+$\boldsymbol\eta$ only in magnitude: the supplied $\boldsymbol\eta$ is scaled by
+one estimated multiplier, so each row keeps its shape and the rows keep their
+relative totals (D25; Minka's fixed-mean likelihood, topics as the draws),
+solved by safeguarded Newton (D24). Inner loop: relative change below
 1e-6 or 20 iterations. $\alpha_k$ is floored at
 1e-6, because zero is absorbing under the update. Code: `src/warp_hyper.h`; the
 update block in `fit_lda_warp()` sits between the two passes.
@@ -1398,20 +1400,23 @@ s with both priors estimated every 10 iterations.
 
 **Recovery** (`minka-recovery.R`, 20 seeds per shape, $K{=}8$, $V{=}1000$,
 $D{=}2000$, 1200/900, estimation every 5; re-run after D24, essentially
-unchanged, so the bias below is not the solver's). Truth: $\boldsymbol\alpha$ from 0.05
+unchanged, so the bias below is not the solver's; re-run again after D25, the
+table's numbers: the matrix column moved within its noise, because the
+simulated rows' totals differ slightly and now keep those differences, and the
+flat column and the `refit()` check below did not move at all). Truth: $\boldsymbol\alpha$ from 0.05
 to 0.8 ($\alpha_0 = 3.4$); $\boldsymbol\eta$ magnitude 200 on a per-topic
 power-law shape, or 100 flat. The **oracle** is the same estimator on the
 simulation's *true* counts. Percent error, mean (sd):
 
 | | matrix shape | flat shape |
 |---|---|---|
-| $\alpha_0$, fit | -3.4 (1.7) | -7.9 (2.1) |
+| $\alpha_0$, fit | -3.0 (1.8) | -7.9 (2.1) |
 | $\alpha_0$, oracle | -0.2 (1.5) | +0.0 (1.5) |
-| $\alpha_k$, fit, median abs | 4.1 (1.5) | 9.8 (2.5) |
-| $\alpha_k$, fit, max abs excluding smallest topic | 7.0 (1.9) | 22.8 (17.8) |
-| $s$, fit | +17.3 (3.6) | +12.7 (3.3) |
+| $\alpha_k$, fit, median abs | 3.8 (1.6) | 9.8 (2.5) |
+| $\alpha_k$, fit, max abs excluding smallest topic | 6.3 (2.1) | 22.8 (17.8) |
+| $s$, fit | +16.4 (4.0) | +12.7 (3.3) |
 | $s$, oracle | +7.6 (2.3) | +1.6 (1.6) |
-| $s$, fit against oracle | +9.0 (3.1) | +10.9 (2.8) |
+| $s$, fit against oracle | +8.2 (2.5) | +10.9 (2.8) |
 
 The smallest topic ($\alpha = 0.05$, about 1.5% of tokens) is the least
 identifiable; under the flat shape some seeds fail to recover it as a topic at

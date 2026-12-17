@@ -78,8 +78,9 @@ iteration every \code{t} iterations. See 'details' below.}
 
 \item{estimate_eta}{Non-negative whole number. \code{0}, the default, keeps
 \code{eta} fixed. A positive value \code{t} re-estimates the
-magnitude of \code{eta} every \code{t} iterations, keeping its
-shape. See 'details' below.}
+overall magnitude of \code{eta} every \code{t} iterations: the
+whole prior is multiplied by one estimated number, so its shape and
+the relative strength of its rows are kept. See 'details' below.}
 
 \item{...}{Additional arguments, currently unused}
 }
@@ -124,11 +125,18 @@ Fitting uses **warpLDA** (Chen et al.,
 
   \code{estimate_eta} estimates only the \emph{magnitude} of \code{eta}.
   Estimating every entry would mean estimating \code{ncol(data)} parameters
-  per topic from a single draw each. Instead each topic keeps the shape of the
-  \code{eta} you supplied, and one magnitude is estimated, shared by all
-  topics. A scalar or vector \code{eta} stays a scalar or vector. A matrix
-  \code{eta} keeps each row's shape, but its rows end with equal sums. The
-  magnitude solves the same equation as Minka's fixed point, by a
+  per topic from a single draw each. Instead the \code{eta} you supplied is
+  multiplied by \emph{one} estimated number, the same for every topic. A
+  scalar or vector \code{eta} stays a scalar or vector.
+
+  \strong{A matrix \code{eta}, such as expert-seeded topics, keeps its
+  structure.} Each row keeps its shape across words, and the rows keep their
+  totals relative to one another: a topic you gave four times the prior
+  weight of another still has four times the weight after estimation. Only
+  the overall scale of the matrix is learned from the data. To let the data
+  set each topic's strength separately, this is not the tool.
+
+  The multiplier solves the same equation as Minka's fixed point, by a
   safeguarded Newton iteration, which converges in far fewer steps. If the
   word counts are no more spread out than sampling from the prior's shape
   would produce, the data put no upper limit on the magnitude; it then stops

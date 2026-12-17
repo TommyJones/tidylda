@@ -11,10 +11,13 @@
       MALLET's histogram form of the update. A scalar `alpha` comes back as a
       vector. Each entry is kept at or above `1e-6`, because zero cannot
       recover under the update.
-    * `estimate_eta` estimates only the *magnitude* of `eta`. Each topic keeps
-      the shape of the `eta` it was given, and one magnitude is shared across
-      topics. Estimating every entry would mean `ncol(data)` parameters per
-      topic, each from a single draw. The magnitude solves the same equation
+    * `estimate_eta` estimates only the *magnitude* of `eta`: the `eta` you
+      supplied is multiplied by one estimated number, the same for every
+      topic. A matrix `eta`, such as expert-seeded topics, keeps each row's
+      shape *and* the rows' relative totals, so a topic given four times
+      another's prior weight keeps that ratio. Estimating every entry would
+      mean `ncol(data)` parameters per topic, each from a single draw. The
+      multiplier solves the same equation
       as Minka's fixed point, by a safeguarded Newton iteration that converges
       in a few steps instead of tens. If the data put no upper limit on it, it
       stops at a bound and warns.

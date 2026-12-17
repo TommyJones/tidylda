@@ -132,8 +132,9 @@ test_that("alpha and eta's magnitude are recovered from a simulated corpus", {
   expect_lt(max(abs(alpha_hat[big] / alpha[big] - 1)), 0.35)
   expect_gt(stats::cor(alpha_hat, alpha, method = "spearman"), 0.9)
 
-  # Every row keeps its shape and they share one magnitude.
-  expect_equal(unname(rowSums(m$eta)), rep(s_hat, k), tolerance = 1e-12)
+  # Every row keeps its shape, and all rows are scaled by one multiplier (D25).
+  mult <- rowSums(m$eta) / rowSums(sim$shape * 50)
+  expect_equal(unname(mult), rep(mult[[1]], k), tolerance = 1e-12)
   expect_equal(unname(m$eta / rowSums(m$eta)),
                unname(sim$shape / rowSums(sim$shape)), tolerance = 1e-12)
 })
@@ -149,6 +150,27 @@ test_that("a scalar eta stays scalar, and a vector eta stays a vector", {
   m2 <- fit_small(eta = ev, estimate_eta = 3)
   expect_length(m2$eta, ncol(small_dtm))
   expect_equal(m2$eta / sum(m2$eta), ev / sum(ev), tolerance = 1e-12)
+})
+
+test_that("a matrix eta is scaled by one multiplier: rows keep relative totals", {
+  # Expert-seeded topics: each row's total is how strongly that topic is
+  # believed in. Estimation must scale the whole matrix, not equalize rows.
+  set.seed(24)
+  k <- 4
+  v <- ncol(small_dtm)
+  shp <- matrix(stats::rgamma(k * v, 0.5), k, v)
+  shp <- shp / rowSums(shp)
+  strength <- c(5, 20, 50, 200)
+  eta_in <- shp * strength
+  m <- fit_small(eta = eta_in, estimate_eta = 3)  # fit_small uses k = 4
+
+  mult <- rowSums(m$eta) / strength
+  expect_equal(unname(mult), rep(mult[[1]], k), tolerance = 1e-12)
+  expect_false(isTRUE(all.equal(mult[[1]], 1)))
+  expect_equal(unname(m$eta / rowSums(m$eta)), unname(shp), tolerance = 1e-12)
+  # The trace reports the mean row total.
+  expect_equal(utils::tail(m$hyperparameter_trace$eta_magnitude, 1),
+               mean(rowSums(m$eta)), tolerance = 1e-6)
 })
 
 # ---- 4. refit() rules --------------------------------------------------------
@@ -365,6 +387,33 @@ test_that("engine estimators match a direct digamma implementation", {
     expect_equal(cpp$s, minka_eta_reference(sim$Cv, flat, s0), tolerance = 1e-9)
     expect_lte(cpp$eta_inner, 10)
   }
+})
+
+test_that("the weighted eta update (unequal row totals) matches the reference", {
+  set.seed(25)
+  k <- 6
+  v <- 300
+  sim <- simulate_lda_corpus(300, v, seq(0.05, 0.6, length.out = k),
+                             eta_magnitude = 80,
+                             shape = power_law_shape(k, v), mean_length = 60)
+  storage.mode(sim$Cd) <- "integer"
+  storage.mode(sim$Cv) <- "integer"
+  shp <- sim$shape / rowSums(sim$shape)
+  rho <- c(0.2, 0.5, 1, 1.3, 1.5, 1.5)
+  for (mask in list(c(FALSE, FALSE, TRUE, TRUE, TRUE, TRUE), rep(TRUE, k))) {
+    for (s0 in c(3, 30, 3000)) {
+      cpp <- minka_estimators_cpp(sim$Cd, rep(0.1, k), sim$Cv, shp, s0, mask,
+                                  rho)
+      expect_equal(cpp$s, minka_eta_reference(sim$Cv, shp, s0, mask, rho = rho),
+                   tolerance = 1e-9)
+      expect_lte(cpp$eta_inner, 10)
+    }
+  }
+  # All-ones weights are the unweighted update exactly.
+  a <- minka_estimators_cpp(sim$Cd, rep(0.1, k), sim$Cv, shp, 30, rep(TRUE, k))
+  b <- minka_estimators_cpp(sim$Cd, rep(0.1, k), sim$Cv, shp, 30, rep(TRUE, k),
+                            rep(1, k))
+  expect_identical(a$s, b$s)
 })
 
 test_that("Newton and Minka's fixed point reach the same eta magnitude", {

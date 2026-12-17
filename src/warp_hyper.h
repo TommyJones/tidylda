@@ -191,13 +191,20 @@ inline int minka_alpha(const AlphaHistograms& h, std::vector<double>& alpha,
 
 
 // The eta-magnitude estimate: s maximizing the Dirichlet-multinomial
-// likelihood of the estimated topics' counts with each shape m_k held fixed.
+// likelihood of the estimated topics' counts, with topic k's prior
+// eta_k = s rho_k m_k. The shape m_k (summing to one) and the relative weight
+// rho_k are fixed; only s moves. The caller sets rho_k to topic k's original
+// row total over the mean of those totals, so the update scales the supplied
+// eta by ONE MULTIPLIER and topics keep their relative strengths -- which is
+// what an expert-seeded matrix prior means (D25). When every row has the same
+// total, rho is null (all ones) and this is the plain pooled-precision update.
+// Writing w_kv = rho_k m_kv, the weight `shape(v, k)` must return:
 //
-//   A(s)  = sum over estimated k, nonzero n_kv:  m_kv [psi(n_kv + s m_kv) - psi(s m_kv)]
-//   B(s)  = sum over estimated k:                psi(n_k + s) - psi(s)
+//   A(s)  = sum over estimated k, nonzero n_kv:  w_kv [psi(n_kv + s w_kv) - psi(s w_kv)]
+//   B(s)  = sum over estimated k:                rho_k [psi(n_k + s rho_k) - psi(s rho_k)]
 //   g(s)  = A(s) - B(s)          (the derivative of the log likelihood in s)
-//   g'(s) = -sum m_kv^2 [psi'(s m_kv) - psi'(n_kv + s m_kv)]
-//           + sum_k [psi'(s) - psi'(n_k + s)]
+//   g'(s) = -sum w_kv^2 [psi'(s w_kv) - psi'(n_kv + s w_kv)]
+//           + sum_k rho_k^2 [psi'(s rho_k) - psi'(n_k + s rho_k)]
 //
 // Minka's fixed point s <- s A/B stops where g = 0; so does this. Newton runs in
 // u = log s (s stays positive; Minka's advice for precision parameters):
@@ -226,7 +233,7 @@ inline int minka_alpha(const AlphaHistograms& h, std::vector<double>& alpha,
 // estimated (refit(): only the added ones), the few relevant nonzeros are
 // collected once into a compact list first: scanning all of Cv on each
 // iteration to find them cost more than the arithmetic. `shape(v, k)` returns
-// m_kv; `flat` says every m_kv is 1/V, which allows MALLET's histogram trick
+// w_kv; `flat` says every w_kv is 1/V (scalar eta, rho null), which allows MALLET's histogram trick
 // (one histogram of the counts, cumulative reciprocal sums). The per-word
 // loops run in parallel through `run_words`; see PARALLELISM below.
 constexpr double kEtaMagMin          = 1e-6;
@@ -259,7 +266,8 @@ EtaMagnitudeResult minka_eta_magnitude(const int* Cv, const long* Ck,
                                        std::size_t V, std::size_t K,
                                        const std::vector<bool>& estimate,
                                        ShapeFn shape, bool flat, double s,
-                                       RunWords run_words, std::size_t n_chunks) {
+                                       RunWords run_words, std::size_t n_chunks,
+                                       const double* rho = nullptr) {
   EtaMagnitudeResult res{s, 0, false};
   if (!(s > 0.0) || !std::isfinite(s)) return res;
 
@@ -393,9 +401,13 @@ EtaMagnitudeResult minka_eta_magnitude(const int* Cv, const long* Ck,
     double B = 0.0, Bp = 0.0;
     for (std::size_t k = 0; k < K; k++) {
       if (!estimate[k]) continue;
+      // With rho_k = 1 (rho == nullptr) every product below is exact, so this
+      // is bit-for-bit the unweighted update.
+      const double rk = rho ? rho[k] : 1.0;
+      if (!(rk > 0.0)) continue;   // an all-zero prior row: nothing to scale
       double d1, d2;
-      digamma_trigamma_diff(static_cast<double>(Ck[k]), s_now, d1, d2);
-      B += d1; Bp += d2;   // g' gets +sum [psi'(s) - psi'(n_k + s)]
+      digamma_trigamma_diff(static_cast<double>(Ck[k]), s_now * rk, d1, d2);
+      B += rk * d1; Bp += rk * rk * d2;   // g' gets +sum rho^2 [psi'(s rho) - psi'(n_k + s rho)]
     }
     g = A - B;
     const double gp = Ap + Bp;

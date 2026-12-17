@@ -17,6 +17,14 @@ minka_estimators_cpp <- function(Cd, alpha, Cv, shape, s, estimate) {
     .Call(`_tidylda_minka_estimators_cpp`, Cd, alpha, Cv, shape, s, estimate)
 }
 
+#' Local digamma and trigamma, as the engine uses them (testing only)
+#' @keywords internal
+#' @param x NumericVector of positive values
+#' @return list with \code{digamma} and \code{trigamma} of \code{x}
+warp_polygamma_cpp <- function(x) {
+    .Call(`_tidylda_warp_polygamma_cpp`, x)
+}
+
 #' Fit an LDA model with the warpLDA sampler
 #' @keywords internal
 #' @description Metropolis-Hastings replacement for \code{fit_lda_c}. Phase 2:

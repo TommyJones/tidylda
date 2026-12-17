@@ -632,17 +632,39 @@ Rcpp::List fit_lda_warp(
       }
 
       if (do_eta) {
-        // Bring C_word up to date with old_z (see above).
-        std::fill(Cv.begin(), Cv.end(), 0);
-        for (token_t i = 0; i < N; i++)
-          Cv[corpus.word_of(i) * K + corpus.old_z(i)]++;
+        // Bring C_word up to date with old_z (see above). By word, through the
+        // word pass's own index: each word rebuilds only its own row, and
+        // integer counts are exact however the words are split, so this is
+        // thread-count invariant.
+        run_parallel([&](int c) {
+          for (std::size_t w = chunk_lo(V, c); w < chunk_hi(V, c); w++) {
+            int* row = &Cv[w * K];
+            std::fill(row, row + K, 0);
+            for (token_t i = corpus.word_begin(w); i < corpus.word_end(w); i++)
+              row[corpus.old_z(corpus.word_token(i))]++;
+          }
+        });
+
+        // The estimator's per-word loops go to the pool too, except on small
+        // problems, where a fork and join per Newton iteration would cost
+        // more than the work. The result is identical either way.
+        const bool hyper_parallel =
+            static_cast<bool>(pool) && V * K >= kHyperParallelMin;
+        auto run_words = [&](auto&& fn) {
+          run_parallel([&](int c) {
+            fn(static_cast<std::size_t>(c), chunk_lo(V, c), chunk_hi(V, c));
+          });
+        };
 
         if (eta_is_scalar) {
           // Flat shape: m_kv = 1/V everywhere, eta per entry = s / V.
           const double s0 = eta_scalar_value * static_cast<double>(V);
-          const EtaMagnitudeResult r = minka_eta_magnitude(
-              Cv.data(), Ck.data(), V, K, eta_est,
-              [](std::size_t, std::size_t) { return 0.0; }, true, s0);
+          auto flat_shape = [](std::size_t, std::size_t) { return 0.0; };
+          const EtaMagnitudeResult r = hyper_parallel
+              ? minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
+                                    flat_shape, true, s0, run_words, n_chunks)
+              : minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
+                                    flat_shape, true, s0, SerialWords{V}, 1);
           const double s1 = r.s;
           eta_at_bound = r.at_bound;
           eta_scalar_value = s1 / static_cast<double>(V);
@@ -655,12 +677,14 @@ Rcpp::List fit_lda_warp(
 
           const double* e = eta_in.begin();
           const double* row0 = eta_row0.data();
-          const EtaMagnitudeResult r = minka_eta_magnitude(
-              Cv.data(), Ck.data(), V, K, eta_est,
-              [e, row0, K](std::size_t v, std::size_t k) {
-                return row0[k] > 0.0 ? e[v * K + k] / row0[k] : 0.0;
-              },
-              false, s0);
+          auto shape = [e, row0, K](std::size_t v, std::size_t k) {
+            return row0[k] > 0.0 ? e[v * K + k] / row0[k] : 0.0;
+          };
+          const EtaMagnitudeResult r = hyper_parallel
+              ? minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
+                                    shape, false, s0, run_words, n_chunks)
+              : minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
+                                    shape, false, s0, SerialWords{V}, 1);
           const double s1 = r.s;
           eta_at_bound = r.at_bound;
 

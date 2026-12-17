@@ -263,6 +263,61 @@ test_that("estimation is identical at any thread count", {
   expect_identical(a$log_likelihood, b$log_likelihood)
 })
 
+test_that("the parallel eta update is identical at any thread count", {
+  # V x K must reach the engine's parallel threshold (2^20 entries) for the
+  # estimator to use the pool at all; nih_sample_dtm has 5210 words, so k = 210.
+  # threads = 1 runs it serially; 3 and 4 split the words differently.
+  # Covers all three paths: flat histogram (scalar eta), full matrix (vector
+  # eta), and refit()'s compact list of the added topics.
+  skip_on_cran()
+  k <- 210
+  expect_gte(ncol(nih_sample_dtm) * k, 2^20)
+  v_eta <- (Matrix::colSums(nih_sample_dtm) + 1)^0.5
+  v_eta <- v_eta / sum(v_eta) * 0.05 * ncol(nih_sample_dtm)
+
+  fit <- function(threads, eta) {
+    set.seed(21)
+    tidylda(nih_sample_dtm, k = k, iterations = 6, eta = eta,
+            estimate_eta = 2, threads = threads, verbose = FALSE,
+            calc_likelihood = FALSE)
+  }
+  for (eta in list(0.05, v_eta)) {
+    a <- fit(1, eta)
+    for (th in c(3, 4)) {
+      b <- fit(th, eta)
+      expect_identical(a$eta, b$eta)
+      expect_identical(a$beta, b$beta)
+      expect_identical(a$hyperparameter_trace, b$hyperparameter_trace)
+    }
+  }
+
+  set.seed(22)
+  base <- tidylda(nih_sample_dtm[1:50, ], k = k, iterations = 4,
+                  verbose = FALSE, calc_likelihood = FALSE)
+  rf <- function(threads) {
+    set.seed(23)
+    # 50 documents on 4 threads triggers refit()'s small-corpus advice.
+    suppressWarnings(
+      refit(base, nih_sample_dtm[51:100, ], iterations = 6, additional_k = 5,
+            estimate_eta = 2, threads = threads, verbose = FALSE,
+            calc_likelihood = FALSE)
+    )
+  }
+  a <- rf(1)
+  b <- rf(4)
+  expect_identical(a$eta, b$eta)
+  expect_identical(a$beta, b$beta)
+  expect_identical(a$hyperparameter_trace, b$hyperparameter_trace)
+})
+
+test_that("the engine's digamma and trigamma match R's", {
+  x <- c(1e-8, 1e-6, 1e-3, 0.05, 0.5, 1, 2.5, 9.99, 10, 10.01, 17, 123.4,
+         1e4, 1e7)
+  out <- tidylda:::warp_polygamma_cpp(x)
+  expect_equal(out$digamma, digamma(x), tolerance = 1e-13)
+  expect_equal(out$trigamma, trigamma(x), tolerance = 1e-13)
+})
+
 test_that("the log joint stays a probability mass with estimated priors", {
   set.seed(13)
   m <- fit_small(estimate_alpha = 2, estimate_eta = 2, calc_likelihood = TRUE,

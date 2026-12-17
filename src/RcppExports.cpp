@@ -28,6 +28,17 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// warp_polygamma_cpp
+Rcpp::List warp_polygamma_cpp(const NumericVector& x);
+RcppExport SEXP _tidylda_warp_polygamma_cpp(SEXP xSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const NumericVector& >::type x(xSEXP);
+    rcpp_result_gen = Rcpp::wrap(warp_polygamma_cpp(x));
+    return rcpp_result_gen;
+END_RCPP
+}
 // fit_lda_warp
 Rcpp::List fit_lda_warp(const arma::sp_mat& dtm_in, const IntegerMatrix& Cd_start, const std::vector<double>& alpha_in, const NumericMatrix& eta_in, const std::size_t& iterations, const int& burnin, const bool& calc_likelihood, const NumericMatrix& Beta_in, const bool& freeze_topics, const std::size_t& likelihood_every, const std::size_t& mh_steps, const std::size_t& threads, const bool& verbose, const std::size_t& estimate_alpha, const std::size_t& estimate_eta, Rcpp::Nullable<Rcpp::LogicalVector> eta_estimate_topics);
 RcppExport SEXP _tidylda_fit_lda_warp(SEXP dtm_inSEXP, SEXP Cd_startSEXP, SEXP alpha_inSEXP, SEXP eta_inSEXP, SEXP iterationsSEXP, SEXP burninSEXP, SEXP calc_likelihoodSEXP, SEXP Beta_inSEXP, SEXP freeze_topicsSEXP, SEXP likelihood_everySEXP, SEXP mh_stepsSEXP, SEXP threadsSEXP, SEXP verboseSEXP, SEXP estimate_alphaSEXP, SEXP estimate_etaSEXP, SEXP eta_estimate_topicsSEXP) {
@@ -57,6 +68,7 @@ END_RCPP
 
 static const R_CallMethodDef CallEntries[] = {
     {"_tidylda_minka_estimators_cpp", (DL_FUNC) &_tidylda_minka_estimators_cpp, 6},
+    {"_tidylda_warp_polygamma_cpp", (DL_FUNC) &_tidylda_warp_polygamma_cpp, 1},
     {"_tidylda_fit_lda_warp", (DL_FUNC) &_tidylda_fit_lda_warp, 16},
     {NULL, NULL, 0}
 };

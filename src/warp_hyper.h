@@ -47,7 +47,6 @@
 
 #pragma once
 
-#include <Rmath.h>   // R::digamma: called only on the main thread
 #include <vector>
 #include <cstddef>
 #include <cmath>
@@ -67,9 +66,39 @@ constexpr int    kMinkaMaxIter  = 20;
 // the next update pulls it straight back up.
 constexpr double kAlphaFloor    = 1e-6;
 
-// psi'(a) - psi'(n + a) for integer n >= 0, together with the digamma
-// difference: both come from the same reciprocal sum, sum 1/(a+i) and
-// sum 1/(a+i)^2, so the Newton update gets its second derivative almost free.
+// Digamma and trigamma, local and thread-safe. R's nmath versions are plain C
+// but can reach R's warning machinery on edge cases, which must never happen
+// on a worker thread; these touch nothing but their argument. Recurrence up to
+// x >= 10, then the asymptotic series, whose first omitted term there is below
+// 1e-15 relative. Arguments here are always positive (a prior entry, or one
+// plus a count).
+inline double digamma_pos(double x) {
+  double r = 0.0;
+  while (x < 10.0) { r -= 1.0 / x; x += 1.0; }
+  const double f = 1.0 / (x * x);
+  // B_2k / (2k) for k = 1..6: 1/12, 1/120, 1/252, 1/240, 1/132, 691/32760
+  const double series =
+      f * (1.0 / 12 - f * (1.0 / 120 - f * (1.0 / 252 - f * (1.0 / 240 -
+      f * (1.0 / 132 - f * (691.0 / 32760))))));
+  return r + std::log(x) - 0.5 / x - series;
+}
+
+inline double trigamma_pos(double x) {
+  double r = 0.0;
+  while (x < 10.0) { r += 1.0 / (x * x); x += 1.0; }
+  const double f = 1.0 / (x * x);
+  // 1/x + 1/(2x^2) + sum_k B_2k / x^(2k+1), B_2k = 1/6, -1/30, 1/42, -1/30,
+  // 5/66, -691/2730, 7/6
+  const double series =
+      (1.0 / 6 - f * (1.0 / 30 - f * (1.0 / 42 - f * (1.0 / 30 -
+      f * (5.0 / 66 - f * (691.0 / 2730 - f * (7.0 / 6))))))) / (x * x * x);
+  return r + 1.0 / x + 0.5 * f + series;
+}
+
+// psi(n + a) - psi(a) and psi'(a) - psi'(n + a) for integer n >= 0. Both come
+// from the same reciprocal sum, sum 1/(a+i) and sum 1/(a+i)^2, exact and free
+// of cancellation for small n, so the Newton update gets its second
+// derivative almost free.
 inline void digamma_trigamma_diff(double n, double a, double& d1, double& d2) {
   d1 = 0.0; d2 = 0.0;
   if (n <= 0.0) return;
@@ -82,21 +111,8 @@ inline void digamma_trigamma_diff(double n, double a, double& d1, double& d2) {
     }
     return;
   }
-  d1 = R::digamma(n + a) - R::digamma(a);
-  d2 = R::trigamma(a) - R::trigamma(n + a);
-}
-
-// psi(n + a) - psi(a) for integer n >= 0. Exact reciprocal sum when n is small,
-// where it is both cheaper than two digamma calls and free of cancellation.
-inline double digamma_diff(double n, double a) {
-  if (n <= 0.0) return 0.0;
-  if (n <= 16.0) {
-    double s = 0.0;
-    const int ni = static_cast<int>(n);
-    for (int i = 0; i < ni; i++) s += 1.0 / (a + i);
-    return s;
-  }
-  return R::digamma(n + a) - R::digamma(a);
+  d1 = digamma_pos(n + a) - digamma_pos(a);
+  d2 = trigamma_pos(a) - trigamma_pos(n + a);
 }
 
 
@@ -211,9 +227,8 @@ inline int minka_alpha(const AlphaHistograms& h, std::vector<double>& alpha,
 // collected once into a compact list first: scanning all of Cv on each
 // iteration to find them cost more than the arithmetic. `shape(v, k)` returns
 // m_kv; `flat` says every m_kv is 1/V, which allows MALLET's histogram trick
-// (one histogram of the counts, cumulative reciprocal sums). Sums run per word
-// and then in word order, so a future per-word parallel loop gives identical
-// results.
+// (one histogram of the counts, cumulative reciprocal sums). The per-word
+// loops run in parallel through `run_words`; see PARALLELISM below.
 constexpr double kEtaMagMin          = 1e-6;
 constexpr double kEtaMagMaxPerToken  = 1e4;
 
@@ -223,11 +238,28 @@ struct EtaMagnitudeResult {
   bool   at_bound;   // stopped at a bound with g pushing past it
 };
 
-template <typename ShapeFn>
+// PARALLELISM. Every per-word loop below goes through `run_words`, called as
+// run_words(fn) and expected to call fn(c, v_lo, v_hi) once for each of
+// `n_chunks` contiguous word ranges that together cover [0, V) -- in any
+// order, on any thread. Each call writes only to its own words' slots (or to
+// chunk c's own histogram), and every reduction happens afterwards, serially,
+// in word (or chunk) order. Integer partial results (histograms, counts) are
+// exact however they are split. So the result is identical for any chunking,
+// including SerialWords below, and therefore for any thread count (D12).
+// Below this many V x K entries the engine runs the estimator serially.
+constexpr std::size_t kHyperParallelMin = std::size_t(1) << 20;
+
+struct SerialWords {
+  std::size_t V;
+  template <typename F> void operator()(F&& fn) const { fn(0, std::size_t(0), V); }
+};
+
+template <typename ShapeFn, typename RunWords>
 EtaMagnitudeResult minka_eta_magnitude(const int* Cv, const long* Ck,
                                        std::size_t V, std::size_t K,
                                        const std::vector<bool>& estimate,
-                                       ShapeFn shape, bool flat, double s) {
+                                       ShapeFn shape, bool flat, double s,
+                                       RunWords run_words, std::size_t n_chunks) {
   EtaMagnitudeResult res{s, 0, false};
   if (!(s > 0.0) || !std::isfinite(s)) return res;
 
@@ -237,39 +269,65 @@ EtaMagnitudeResult minka_eta_magnitude(const int* Cv, const long* Ck,
     if (estimate[k]) { n_tokens += static_cast<double>(Ck[k]); n_est++; }
   if (!(n_tokens > 0.0)) return res;  // the estimated topics hold no tokens
 
-  // Flat shape: one histogram of every nonzero count in an estimated topic.
+  // Flat shape: one histogram of every nonzero count in an estimated topic,
+  // built per chunk and merged in chunk order.
   std::vector<long> hist;
   if (flat) {
-    std::size_t max_n = 0;
-    for (std::size_t v = 0; v < V; v++)
-      for (std::size_t k = 0; k < K; k++)
-        if (estimate[k]) max_n = std::max<std::size_t>(max_n, static_cast<std::size_t>(Cv[v * K + k]));
-    hist.assign(max_n + 1, 0);
-    for (std::size_t v = 0; v < V; v++)
-      for (std::size_t k = 0; k < K; k++)
-        if (estimate[k] && Cv[v * K + k] > 0) hist[static_cast<std::size_t>(Cv[v * K + k])]++;
+    std::vector<std::vector<long>> part(n_chunks);
+    run_words([&](std::size_t c, std::size_t lo, std::size_t hi) {
+      std::vector<long>& h = part[c];
+      for (std::size_t v = lo; v < hi; v++) {
+        const int* cv = Cv + v * K;
+        for (std::size_t k = 0; k < K; k++) {
+          if (!estimate[k] || cv[k] == 0) continue;
+          const std::size_t n = static_cast<std::size_t>(cv[k]);
+          if (n >= h.size()) h.resize(n + 1, 0);
+          h[n]++;
+        }
+      }
+    });
+    std::size_t len = 0;
+    for (const auto& h : part) len = std::max(len, h.size());
+    hist.assign(len, 0);
+    for (const auto& h : part)
+      for (std::size_t n = 0; n < h.size(); n++) hist[n] += h[n];
   }
 
   // Partial mask, non-flat shape: compact list of the relevant nonzeros, in
-  // word order, with offsets per word.
+  // word order, with offsets per word. Two passes: count per word, prefix sum,
+  // fill -- each word writes only its own slots.
   const bool compact = !flat && n_est < K;
   std::vector<std::size_t> word_start;
   std::vector<int> term_n;
   std::vector<double> term_m;
   if (compact) {
     word_start.assign(V + 1, 0);
-    for (std::size_t v = 0; v < V; v++) {
-      word_start[v] = term_n.size();
-      const int* cv = Cv + v * K;
-      for (std::size_t k = 0; k < K; k++) {
-        if (!estimate[k] || cv[k] == 0) continue;
-        const double m = shape(v, k);
-        if (m <= 0.0) continue;
-        term_n.push_back(cv[k]);
-        term_m.push_back(m);
+    run_words([&](std::size_t, std::size_t lo, std::size_t hi) {
+      for (std::size_t v = lo; v < hi; v++) {
+        const int* cv = Cv + v * K;
+        std::size_t n = 0;
+        for (std::size_t k = 0; k < K; k++)
+          if (estimate[k] && cv[k] != 0 && shape(v, k) > 0.0) n++;
+        word_start[v + 1] = n;
       }
-    }
-    word_start[V] = term_n.size();
+    });
+    for (std::size_t v = 0; v < V; v++) word_start[v + 1] += word_start[v];
+    term_n.resize(word_start[V]);
+    term_m.resize(word_start[V]);
+    run_words([&](std::size_t, std::size_t lo, std::size_t hi) {
+      for (std::size_t v = lo; v < hi; v++) {
+        const int* cv = Cv + v * K;
+        std::size_t j = word_start[v];
+        for (std::size_t k = 0; k < K; k++) {
+          if (!estimate[k] || cv[k] == 0) continue;
+          const double m = shape(v, k);
+          if (m <= 0.0) continue;
+          term_n[j] = cv[k];
+          term_m[j] = m;
+          j++;
+        }
+      }
+    });
   }
 
   std::vector<double> per_word_a(flat ? 0 : V), per_word_h(flat ? 0 : V);
@@ -278,6 +336,7 @@ EtaMagnitudeResult minka_eta_magnitude(const int* Cv, const long* Ck,
   auto eval_a = [&](double s_now, double& A, double& Ap) {
     A = 0.0; Ap = 0.0;
     if (flat) {
+      // Serial: O(max count), independent of V.
       const double m = 1.0 / static_cast<double>(V), a = s_now * m;
       double c1 = 0.0, c2 = 0.0, t1 = 0.0, t2 = 0.0;
       for (std::size_t n = 1; n < hist.size(); n++) {
@@ -291,26 +350,28 @@ EtaMagnitudeResult minka_eta_magnitude(const int* Cv, const long* Ck,
       A = m * t1; Ap = -m * m * t2;
       return;
     }
-    for (std::size_t v = 0; v < V; v++) {
-      double acc1 = 0.0, acc2 = 0.0, d1, d2;
-      if (compact) {
-        for (std::size_t j = word_start[v]; j < word_start[v + 1]; j++) {
-          const double m = term_m[j];
-          digamma_trigamma_diff(static_cast<double>(term_n[j]), s_now * m, d1, d2);
-          acc1 += m * d1; acc2 += m * m * d2;
+    run_words([&](std::size_t, std::size_t lo, std::size_t hi) {
+      for (std::size_t v = lo; v < hi; v++) {
+        double acc1 = 0.0, acc2 = 0.0, d1, d2;
+        if (compact) {
+          for (std::size_t j = word_start[v]; j < word_start[v + 1]; j++) {
+            const double m = term_m[j];
+            digamma_trigamma_diff(static_cast<double>(term_n[j]), s_now * m, d1, d2);
+            acc1 += m * d1; acc2 += m * m * d2;
+          }
+        } else {
+          const int* cv = Cv + v * K;
+          for (std::size_t k = 0; k < K; k++) {
+            if (!estimate[k] || cv[k] == 0) continue;
+            const double m = shape(v, k);
+            if (m <= 0.0) continue;
+            digamma_trigamma_diff(static_cast<double>(cv[k]), s_now * m, d1, d2);
+            acc1 += m * d1; acc2 += m * m * d2;
+          }
         }
-      } else {
-        const int* cv = Cv + v * K;
-        for (std::size_t k = 0; k < K; k++) {
-          if (!estimate[k] || cv[k] == 0) continue;
-          const double m = shape(v, k);
-          if (m <= 0.0) continue;
-          digamma_trigamma_diff(static_cast<double>(cv[k]), s_now * m, d1, d2);
-          acc1 += m * d1; acc2 += m * m * d2;
-        }
+        per_word_a[v] = acc1; per_word_h[v] = acc2;
       }
-      per_word_a[v] = acc1; per_word_h[v] = acc2;
-    }
+    });
     for (std::size_t v = 0; v < V; v++) { A += per_word_a[v]; Ap -= per_word_h[v]; }
   };
 

@@ -80,16 +80,13 @@ repository root.
 | **Branch** | `minka` (from `main` at `bdf8f70`); the warpLDA project itself is merged and shipped |
 | **Base commit** | `bdf8f70` |
 | **Current phase** | Minka estimation of the priors, §6.9. Built and verified on `minka`; awaiting the maintainer's review before merging to `main` |
-| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement |
+| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement; then the eta update and $C^v$ rebuild parallelized by word |
 | **In flight** | Nothing. |
 
-**Next action:** maintainer review of `minka`, then merge to `main`. Open, the
-maintainer's call: parallelize the eta update and the $C^v$ rebuild (§6.9,
-"Parallelism, not done") -- at a 100k vocabulary a vector-eta update every 10
-iterations costs about 20% of runtime, and about 4% parallelized. Open for the
-maintainer's larger study: the fitted $\boldsymbol\eta$ magnitude runs about
-10% above the complete-data estimate (§6.9), with a decisive check written down
-there.
+**Next action:** maintainer review of `minka`, then merge to `main`. Open for
+the maintainer's larger study: the fitted $\boldsymbol\eta$ magnitude runs
+about 10% above the complete-data estimate (§6.9), with a decisive check written
+down there.
 
 **Earlier status (warpLDA project, 2026-08-23).** All scheduled phases done;
 release prep for 0.1.0 followed. Phase 7 closed as measured-and-declined; Phase
@@ -1484,14 +1481,31 @@ well. So it is essentially all estimator. Under a scalar prior the histogram
 estimator takes 31 ms and the rest, about 100 ms, is the $C^v$ rebuild (30M
 scattered writes into a 20M-entry array) and the histogram build.
 
-**Parallelism, not done.** Both remaining costs partition by word with an
-in-order final sum, so thread-count invariance holds by construction: at 8
-threads the vector-$\boldsymbol\eta$ update would fall to roughly 60-80 ms (about
-4% at $t{=}10$) and the scalar one to roughly 30-45 ms (about 2%). Points to settle
-first: `R::digamma`/`R::trigamma` from worker threads (nmath is plain C, but
-this needs checking or a local implementation); a serial path below some size,
-since fork-join per Newton iteration dominates on small corpora; and the $C^v$
-rebuild needs the word-ordered token traversal the word pass uses.
+**Parallelized** (after the table above was measured). The estimator's
+per-word loops (evaluating $A$ and $g'$, the flat-shape histogram, `refit()`'s
+compact list) and the $C^v$ rebuild run on the thread pool, split by word. Each
+word writes only its own slots and every reduction runs afterwards in word or
+chunk order, with integer partials exact, so results are identical at any
+thread count (tested at 1, 3 and 4 threads on all three paths). Below
+$V \times K = 2^{20}$ the estimator stays serial; the answer is the same either
+way. `R::digamma` and `R::trigamma` were replaced by local versions
+(`digamma_pos`, `trigamma_pos`: recurrence to $x \ge 10$, then the asymptotic
+series; within 1e-13 of R's), because nmath can reach R's warning machinery,
+which must not happen on a worker thread. They are also about twice as fast:
+the serial estimator fell from 34 to 18 ns per nonzero per iteration.
+
+Same corpus and script, parallel build:
+
+| case | eta update, serial | parallel | per sweep | at $t{=}10$ |
+|---|---|---|---|---|
+| `tidylda()`, vector $\boldsymbol\eta$ | 388 ms | 94 ms | 0.52x | ~5% |
+| `tidylda()`, scalar $\boldsymbol\eta$ | 132 ms | 60 ms | 0.33x | ~3% |
+| `refit()`, $K = 200 + 5$ | 63 ms | 16 ms | 0.13x | ~1% |
+| `refit()`, $K = 200 + 20$ | 73 ms | 42 ms | 0.40x | ~4% |
+
+The `refit()` rows are min-of-2 and noisy. What remains in the vector case is
+mostly the serial parts: the Newton bookkeeping, the in-order sum over $V$, and
+rescaling $\boldsymbol\eta$.
 
 **A pre-existing `refit()` defect, fixed on this branch.** With
 `prior_weight = NA` and a scalar or vector base `eta`, `refit()` sampled with the

@@ -60,9 +60,23 @@ Rcpp::List minka_estimators_cpp(const IntegerMatrix& Cd,
   const warp::EtaMagnitudeResult r = warp::minka_eta_magnitude(
       cv.data(), ck.data(), V, K, est,
       [sp, K](std::size_t v, std::size_t k) { return sp[v * K + k]; },
-      flat, s);
+      flat, s, warp::SerialWords{V}, 1);
 
   return List::create(_["alpha"] = a, _["s"] = r.s, _["alpha_inner"] = inner,
                       _["eta_inner"] = r.iterations,
                       _["eta_at_bound"] = r.at_bound);
+}
+
+//' Local digamma and trigamma, as the engine uses them (testing only)
+//' @keywords internal
+//' @param x NumericVector of positive values
+//' @return list with \code{digamma} and \code{trigamma} of \code{x}
+// [[Rcpp::export]]
+Rcpp::List warp_polygamma_cpp(const NumericVector& x) {
+  NumericVector d(x.size()), t(x.size());
+  for (R_xlen_t i = 0; i < x.size(); i++) {
+    d[i] = warp::digamma_pos(x[i]);
+    t[i] = warp::trigamma_pos(x[i]);
+  }
+  return List::create(_["digamma"] = d, _["trigamma"] = t);
 }

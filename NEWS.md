@@ -2,7 +2,7 @@
 
 ## New features
 
-* **Minka fixed-point estimation of the priors, as in MALLET.** `tidylda()`
+* **Estimation of the priors following Minka, as in MALLET.** `tidylda()`
     and `refit()` gain `estimate_alpha` and `estimate_eta`. Both default to
     `0`, which changes nothing: output is bit-identical to the previous
     version under the same seed. A positive whole number `t` re-estimates
@@ -14,7 +14,10 @@
     * `estimate_eta` estimates only the *magnitude* of `eta`. Each topic keeps
       the shape of the `eta` it was given, and one magnitude is shared across
       topics. Estimating every entry would mean `ncol(data)` parameters per
-      topic, each from a single draw.
+      topic, each from a single draw. The magnitude solves the same equation
+      as Minka's fixed point, by a safeguarded Newton iteration that converges
+      in a few steps instead of tens. If the data put no upper limit on it, it
+      stops at a bound and warns.
     * Updates stop at `burnin` when `burnin > -1`, so the averaged posterior
       is computed under one fixed set of priors.
     * In `refit()`, `estimate_alpha` updates every topic, transferred and new.

@@ -80,14 +80,16 @@ repository root.
 | **Branch** | `minka` (from `main` at `bdf8f70`); the warpLDA project itself is merged and shipped |
 | **Base commit** | `bdf8f70` |
 | **Current phase** | Minka estimation of the priors, §6.9. Built and verified on `minka`; awaiting the maintainer's review before merging to `main` |
-| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead measurement |
+| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement |
 | **In flight** | Nothing. |
 
-**Next action:** maintainer review of `minka`, then merge to `main`. Optional
-before merging: parallelize the matrix-$\boldsymbol\eta$ update (§6.9,
-Overhead). Open for the maintainer's larger study: the fitted
-$\boldsymbol\eta$ magnitude runs about 10% above the complete-data estimate
-(§6.9), with a decisive check written down there.
+**Next action:** maintainer review of `minka`, then merge to `main`. Open, the
+maintainer's call: parallelize the eta update and the $C^v$ rebuild (§6.9,
+"Parallelism, not done") -- at a 100k vocabulary a vector-eta update every 10
+iterations costs about 20% of runtime, and about 4% parallelized. Open for the
+maintainer's larger study: the fitted $\boldsymbol\eta$ magnitude runs about
+10% above the complete-data estimate (§6.9), with a decisive check written down
+there.
 
 **Earlier status (warpLDA project, 2026-08-23).** All scheduled phases done;
 release prep for 0.1.0 followed. Phase 7 closed as measured-and-declined; Phase
@@ -183,6 +185,7 @@ Settled. See §1 rule 3 before changing any of these.
 | D21 | Minka updates run at the **doc -> word boundary**, and repair two things there | Update at 1-based iterations $t, 2t, \ldots$ when `estimate_alpha`/`estimate_eta` $= t > 0$. At that boundary $C^d$ and $C_k$ are exact (D10) but $C^v$ is stale, so $C^v$ is rebuilt from `old_z` before $\boldsymbol\eta$ is estimated (one O(N) sweep, update iterations only). Every token there holds a pending doc-proposal drawn from $q_d \propto C^d + \boldsymbol\alpha_{\text{old}}$, and $\pi_d$'s cancellation assumes the *current* $\boldsymbol\alpha$, so after an $\boldsymbol\alpha$ update the pending proposals are **redrawn** on a new RNG stream, `Pass::hyper`. Without the redraw one MH round targets the wrong distribution. Changing $\boldsymbol\eta$ there needs no repair: $q_d$ does not involve it. All reductions sum in a fixed index order, so results stay thread-count invariant (D12) | §6.9 |
 | D22 | Hyperparameter updates **stop at `burnin`** when `burnin > -1` | The post-burnin average must come from one fixed $(\boldsymbol\alpha, \boldsymbol\eta)$; updating through the window would average counts drawn under different priors. Decided by the maintainer 2026-12-16. A rate larger than `burnin` (or `iterations`) warns that no update will run | §6.9 |
 | D23 | `refit()` scope: **$\boldsymbol\alpha$ for all topics, $\boldsymbol\eta$ magnitude for added topics only** | $\boldsymbol\alpha$: a new corpus can have a different average topic distribution, so transferred and new topics alike are estimated from the first update, with **no protection window** for new ones -- they start with tokens from the informed initialization, so the "$n_{dk} = 0$ collapses at once" premise does not hold. $\boldsymbol\eta$: a transferred topic's magnitude encodes `prior_weight`; estimating it would override that choice, so it is never estimated, under any `prior_weight`, including NA. One pooled magnitude across the `additional_k` topics, starting from `additional_eta_sum`. With no added topics `estimate_eta` warns that it has no effect. Decided by the maintainer 2026-12-16 | §6.9 |
+| D24 | $\boldsymbol\eta$'s magnitude is solved by **safeguarded Newton in $\log s$**, not Minka's fixed point | Same stationarity equation, $A(s) = B(s)$, so the same estimate. Measured: the fixed point needed 11-17 inner iterations per update in `tidylda()` and hit the 20-iteration cap on *every* update in `refit()`, so `refit()`'s estimate lagged; Newton takes 3-4 from a warm start, to about 1e-14. The second derivative comes from the same reciprocal sums ($\sum 1/(a+i)^2$), so an iteration costs about 1.5x a fixed-point one. Safeguards: a sign bracket with bisection inside it; before the root is bracketed, factor-of-10 steps toward it where Newton is invalid and step doubling where Newton's steps stop shrinking (an unbounded maximum). $s$ is bounded above by $10^4 \times$ the estimated topics' tokens; stopping there warns (the data set no upper limit). With a partial topic mask (`refit()`) the relevant nonzeros are gathered once per update instead of rescanning $C^v$ each iteration. $\boldsymbol\alpha$ keeps MALLET's fixed point: it costs about 0.1 ms. Decided with the maintainer 2026-12-16 | §6.9 |
 
 ---
 
@@ -1333,15 +1336,16 @@ opposite directions on memory.
 **Built on branch `minka` from `main` at bdf8f70; not yet merged.** `tidylda()`
 and `refit()` gain `estimate_alpha` and `estimate_eta` (default 0, off). A
 positive whole number $t$ re-estimates at 1-based iterations $t, 2t, \ldots$,
-stopping at `burnin` (D22). Decisions: D7 (amended), D21, D22, D23.
+stopping at `burnin` (D22). Decisions: D7 (amended), D21, D22, D23, D24.
 
 **What is estimated.** $\boldsymbol\alpha$ as a full asymmetric vector, by
 MALLET's histogram form of Minka's update -- per-topic histograms of $n_{dk}$ and
 one of $N_d$, with $\psi(n + a) - \psi(a) = \sum_{i<n} 1/(a+i)$ accumulated
 cumulatively, so an inner iteration costs $O(K \max N_d)$ and not $O(DK)$.
 $\boldsymbol\eta$ only in magnitude: each topic's shape is fixed and one pooled
-precision $s$ is estimated (Minka's fixed-mean update, topics as the draws).
-Inner loop: relative change below 1e-6 or 20 iterations. $\alpha_k$ is floored at
+precision $s$ is estimated (Minka's fixed-mean likelihood, topics as the
+draws), solved by safeguarded Newton (D24). Inner loop: relative change below
+1e-6 or 20 iterations. $\alpha_k$ is floored at
 1e-6, because zero is absorbing under the update. Code: `src/warp_hyper.h`; the
 update block in `fit_lda_warp()` sits between the two passes.
 
@@ -1365,45 +1369,52 @@ refreshed after an update, or `log_joint` would silently score the old priors.
   histogram path, the matrix path, and a partial topic mask.
 - **Thread-count invariant** with estimation on: identical at 1 and 4 threads.
 
-**Gate: 8/8 PASS, unpaired and paired.** Estimation every 10 iterations against
+**Gate: 8/8 PASS, unpaired and paired.** (Re-run after D24 with Newton; the
+table is that run.) Estimation every 10 iterations against
 the fixed default priors, both arms on the current build and the same seeds
 (100 per cell, 1200/300), so the pairing is structural. `minka-compare.R
 run-warp-fixed.rds run-warp-minka.rds`:
 
 | Corpus | $K$ | metric | fixed | Minka | diff | margin | sd ratio |
 |---|---|---|---|---|---|---|---|
-| medium | 10 | $R^2$ | 0.1010 | 0.1022 | +0.0012 | 0.0051 | 0.78 |
-| medium | 10 | coherence | 0.1118 | 0.1150 | +0.0032 | 0.0056 | 0.92 |
-| medium | 50 | $R^2$ | 0.2066 | 0.2033 | -0.0033 | 0.0103 | 1.03 |
-| medium | 50 | coherence | 0.1290 | 0.1275 | -0.0015 | 0.0064 | 1.01 |
-| small | 10 | $R^2$ | 0.2237 | 0.2356 | +0.0119 | 0.0112 | 0.95 |
-| small | 10 | coherence | 0.1201 | 0.1245 | +0.0044 | 0.0060 | 1.01 |
-| small | 50 | $R^2$ | 0.5029 | 0.5037 | +0.0008 | 0.0251 | 1.02 |
-| small | 50 | coherence | 0.1609 | 0.1618 | +0.0009 | 0.0080 | 0.95 |
+| medium | 10 | $R^2$ | 0.1010 | 0.1020 | +0.0010 | 0.0051 | 0.90 |
+| medium | 10 | coherence | 0.1118 | 0.1154 | +0.0036 | 0.0056 | 1.05 |
+| medium | 50 | $R^2$ | 0.2066 | 0.2030 | -0.0035 | 0.0103 | 1.25 |
+| medium | 50 | coherence | 0.1290 | 0.1262 | -0.0028 | 0.0064 | 1.09 |
+| small | 10 | $R^2$ | 0.2237 | 0.2351 | +0.0115 | 0.0112 | 1.09 |
+| small | 10 | coherence | 0.1201 | 0.1230 | +0.0029 | 0.0060 | 1.00 |
+| small | 50 | $R^2$ | 0.5029 | 0.5044 | +0.0015 | 0.0251 | 1.18 |
+| small | 50 | coherence | 0.1609 | 0.1627 | +0.0018 | 0.0080 | 0.95 |
 
-Every non-inferiority p-value is below 1e-8. The two `check` flags (small/$K{=}10$)
-are *improvements* past the margin, consistent with asymmetric $\boldsymbol\alpha$
-helping (Wallach et al. 2009), not with a sampler that stopped sampling: the
-paired spread is ordinary. Priors settled on, mean over seeds: $\alpha_0$ 1.6
-(fixed 1.0) at $K{=}10$ and 3.9-4.9 (fixed 5.0) at $K{=}50$; $\boldsymbol\eta$'s
-magnitude 452 / 111 (medium, fixed 222) and 118 / 27 (small, fixed 34) at
-$K = 10 / 50$. Median wall clock per fit is unchanged, 0.99-1.04x.
+Every non-inferiority p-value is below 2e-5. The one `check` flag (small/$K{=}10$
+$R^2$) is an *improvement* past the margin, consistent with asymmetric
+$\boldsymbol\alpha$ helping (Wallach et al. 2009), not with a sampler that
+stopped sampling: the paired spread is ordinary. The fixed-point run before D24
+gave the same verdicts, with the same flag plus small/$K{=}10$ coherence.
+Priors settled on, mean over seeds, within 1% of the fixed-point run:
+$\alpha_0$ 1.6 (fixed 1.0) at $K{=}10$ and 3.9-4.9 (fixed 5.0) at $K{=}50$;
+$\boldsymbol\eta$'s magnitude 453 / 111 (medium, fixed 222) and 118 / 27
+(small, fixed 34) at $K = 10 / 50$. **Wall clock from these runs is not
+comparable:** the fixed arm ran alongside the recovery study and its fits took
+about 5x longer. Timed alone, one small/$K{=}10$ fit takes 0.37 s fixed and 0.40
+s with both priors estimated every 10 iterations.
 
 **Recovery** (`minka-recovery.R`, 20 seeds per shape, $K{=}8$, $V{=}1000$,
-$D{=}2000$, 1200/900, estimation every 5). Truth: $\boldsymbol\alpha$ from 0.05
+$D{=}2000$, 1200/900, estimation every 5; re-run after D24, essentially
+unchanged, so the bias below is not the solver's). Truth: $\boldsymbol\alpha$ from 0.05
 to 0.8 ($\alpha_0 = 3.4$); $\boldsymbol\eta$ magnitude 200 on a per-topic
 power-law shape, or 100 flat. The **oracle** is the same estimator on the
 simulation's *true* counts. Percent error, mean (sd):
 
 | | matrix shape | flat shape |
 |---|---|---|
-| $\alpha_0$, fit | -3.3 (1.9) | -7.6 (2.0) |
+| $\alpha_0$, fit | -3.4 (1.7) | -7.9 (2.1) |
 | $\alpha_0$, oracle | -0.2 (1.5) | +0.0 (1.5) |
-| $\alpha_k$, fit, median abs | 4.1 (1.7) | 9.5 (2.2) |
-| $\alpha_k$, fit, max abs excluding smallest topic | 7.1 (2.3) | 22.0 (16.8) |
-| $s$, fit | +17.3 (3.6) | +12.2 (3.0) |
+| $\alpha_k$, fit, median abs | 4.1 (1.5) | 9.8 (2.5) |
+| $\alpha_k$, fit, max abs excluding smallest topic | 7.0 (1.9) | 22.8 (17.8) |
+| $s$, fit | +17.3 (3.6) | +12.7 (3.3) |
 | $s$, oracle | +7.6 (2.3) | +1.6 (1.6) |
-| $s$, fit against oracle | +9.0 (2.4) | +10.4 (2.2) |
+| $s$, fit against oracle | +9.0 (3.1) | +10.9 (2.8) |
 
 The smallest topic ($\alpha = 0.05$, about 1.5% of tokens) is the least
 identifiable; under the flat shape some seeds fail to recover it as a topic at
@@ -1448,15 +1459,39 @@ full sweep (both passes):
 | | matrix | 8 | 113 / 143 ms | 0.52-0.70x | 1.2-3.4x | 2.0-4.1x |
 
 The update is mostly serial, so its relative cost grows with threads while the
-sweep's shrinks. The expensive piece is the matrix-$\boldsymbol\eta$ path: a
-digamma difference per nonzero of $C^v$, up to 20 inner iterations, on the main
-thread. At a cadence of every 10 iterations divide by 10: about 3-13% with a
-scalar prior, up to about 50% with a matrix prior at 8 threads. The large-corpus
-rows are min-of-3 over an 8-iteration difference and noisy (some 8-thread costs
-exceed the 1-thread ones). **Not done, and the obvious next step if the cost
-matters:** run the per-word $\boldsymbol\eta$ accumulation and the $C^v$ rebuild
-on the thread pool. Both already partition by word with an in-order final sum, so
-thread-count invariance is preserved by construction.
+sweep's shrinks. **This table overstates the cost**, and predates D24: updates
+ran from iteration 1, so most were early updates of a still-moving estimate,
+which cost about twice what a settled one does. The large-corpus rows are
+min-of-3 over an 8-iteration difference and noisy.
+
+**Settled cost, with Newton, at a 100k vocabulary** (`minka-largev.R`):
+simulated $D{=}200$k, $V{=}100$k, $N{=}30$M, $K{=}200$, 8 threads; an eta update
+every iteration, cost by differencing iterations 10 and 25, so only settled
+updates count. A sweep is 194 ms (185 ms scalar).
+
+| case | eta update | per sweep | at $t{=}10$ |
+|---|---|---|---|
+| `tidylda()`, vector $\boldsymbol\eta$ | 388 ms | 2.0x | ~20% |
+| `tidylda()`, scalar $\boldsymbol\eta$ | 132 ms | 0.71x | ~7% |
+| `refit()`, $K = 200 + 5$ | 63 ms | 0.52x | ~5% |
+| `refit()`, $K = 200 + 20$ | 73 ms | 0.59x | ~6% |
+
+Where the vector-$\boldsymbol\eta$ update goes: the estimator alone, serial, on
+the settled counts (3.3M nonzeros, 16% of $V \times K$) takes 449 ms for 4
+Newton iterations (785 ms for 7 from 3x off), 34 ns per nonzero per iteration --
+dearer than the fixed point's 20 ns because large counts call `R::trigamma` as
+well. So it is essentially all estimator. Under a scalar prior the histogram
+estimator takes 31 ms and the rest, about 100 ms, is the $C^v$ rebuild (30M
+scattered writes into a 20M-entry array) and the histogram build.
+
+**Parallelism, not done.** Both remaining costs partition by word with an
+in-order final sum, so thread-count invariance holds by construction: at 8
+threads the vector-$\boldsymbol\eta$ update would fall to roughly 60-80 ms (about
+4% at $t{=}10$) and the scalar one to roughly 30-45 ms (about 2%). Points to settle
+first: `R::digamma`/`R::trigamma` from worker threads (nmath is plain C, but
+this needs checking or a local implementation); a serial path below some size,
+since fork-join per Newton iteration dominates on small corpora; and the $C^v$
+rebuild needs the word-ordered token traversal the word pass uses.
 
 **A pre-existing `refit()` defect, fixed on this branch.** With
 `prior_weight = NA` and a scalar or vector base `eta`, `refit()` sampled with the

@@ -115,8 +115,8 @@ Fitting uses **warpLDA** (Chen et al.,
   over the chain after its converged (and thus every observation is independent).
 
   \strong{Estimating the priors.} \code{estimate_alpha} and
-  \code{estimate_eta} turn on Minka's fixed-point estimation of the priors,
-  as implemented in MALLET. With \code{estimate_alpha = t}, \code{alpha} is
+  \code{estimate_eta} turn on maximum-likelihood estimation of the priors
+  following Minka, as implemented in MALLET. With \code{estimate_alpha = t}, \code{alpha} is
   re-estimated at iterations \code{t}, \code{2t}, \code{3t}, ... as a full
   asymmetric vector, so a scalar \code{alpha} comes back as a
   \code{k}-length vector. Each entry is kept at or above \code{1e-6},
@@ -127,7 +127,12 @@ Fitting uses **warpLDA** (Chen et al.,
   per topic from a single draw each. Instead each topic keeps the shape of the
   \code{eta} you supplied, and one magnitude is estimated, shared by all
   topics. A scalar or vector \code{eta} stays a scalar or vector. A matrix
-  \code{eta} keeps each row's shape, but its rows end with equal sums.
+  \code{eta} keeps each row's shape, but its rows end with equal sums. The
+  magnitude solves the same equation as Minka's fixed point, by a
+  safeguarded Newton iteration, which converges in far fewer steps. If the
+  word counts are no more spread out than sampling from the prior's shape
+  would produce, the data put no upper limit on the magnitude; it then stops
+  at 10,000 times the topics' token count, with a warning.
 
   Updates stop at \code{burnin} when \code{burnin > -1}, so the averaged
   posterior is computed under a single, fixed set of priors. A value of

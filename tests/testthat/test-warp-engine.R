@@ -36,12 +36,13 @@ test_that("the output contract is what new_tidylda expects", {
   expect_setequal(
     names(m),
     c("Cd", "Cv", "Ck", "Cd_mean", "Cv_mean",
-      "log_likelihood", "alpha", "eta", "hyper_trace")
+      "log_likelihood", "alpha", "eta", "hyper_trace", "eta_at_bound")
   )
 
   # No estimation requested: the trace is empty and the priors are the inputs.
   expect_equal(dim(m$hyper_trace), c(3, 0))
   expect_identical(m$eta, as.matrix(s$eta$eta))
+  expect_false(m$eta_at_bound)
 
   # These orientations are a contract: new_tidylda() and posterior.tidylda()
   # both index them directly (roadmap section 5). They were inherited from

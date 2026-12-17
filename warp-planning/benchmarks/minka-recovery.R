@@ -11,7 +11,7 @@
 #           true shape at a quarter of the true magnitude
 #   flat    symmetric eta; the fit starts from eta = 0.05 per entry
 #
-# Each fit is also compared with an ORACLE: the same fixed-point estimator run
+# Each fit is also compared with an ORACLE: the same estimators run exactly
 # on the simulation's TRUE topic counts, using the R reference in
 # tests/testthat/helper-simulate-lda.R. That separates two error sources: the
 # oracle's gap from the truth is the estimator's own finite-sample error (8
@@ -51,7 +51,7 @@ one <- function(case, seed) {
   a_or <- rep(0.1, k)
   for (i in 1:50) a_or <- minka_alpha_reference(sim$Cd, a_or)
   s_or <- 50
-  for (i in 1:50) s_or <- minka_eta_reference(sim$Cv, shp, s_or)
+  s_or <- minka_eta_reference(sim$Cv, shp, s_or)  # exact root, by uniroot()
 
   m <- tidylda(sim$dtm, k = k, iterations = 1200, burnin = 900, alpha = 0.1,
                eta = if (case == "matrix") sim$shape * 50 else 0.05,

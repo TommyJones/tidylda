@@ -287,15 +287,57 @@ test_that("engine estimators match a direct digamma implementation", {
   for (a0 in list(rep(0.1, k), alpha * 3)) {
     cpp <- minka_estimators_cpp(sim$Cd, a0, sim$Cv, shp, 30, est)
     expect_equal(cpp$alpha, minka_alpha_reference(sim$Cd, a0), tolerance = 1e-10)
-    expect_equal(cpp$s, minka_eta_reference(sim$Cv, shp, 30, est),
-                 tolerance = 1e-10)
+  }
+
+  # Eta magnitude: Newton in the engine against uniroot() in R, from starting
+  # points on both sides of the root. Partial mask (the compact-list path that
+  # refit() uses) and full mask (tidylda()'s path).
+  for (s0 in c(3, 30, 3000)) {
+    for (mask in list(est, rep(TRUE, k))) {
+      cpp <- minka_estimators_cpp(sim$Cd, rep(0.1, k), sim$Cv, shp, s0, mask)
+      expect_equal(cpp$s, minka_eta_reference(sim$Cv, shp, s0, mask),
+                   tolerance = 1e-9)
+      expect_lte(cpp$eta_inner, 10)
+      expect_false(cpp$eta_at_bound)
+    }
   }
 
   # Flat shape: the histogram path.
   flat <- matrix(1 / nrow(sim$Cv), k, nrow(sim$Cv))
-  cpp <- minka_estimators_cpp(sim$Cd, rep(0.1, k), sim$Cv, matrix(0, 0, 0),
-                              30, rep(TRUE, k))
-  expect_equal(cpp$s, minka_eta_reference(sim$Cv, flat, 30), tolerance = 1e-10)
+  for (s0 in c(3, 30, 3000)) {
+    cpp <- minka_estimators_cpp(sim$Cd, rep(0.1, k), sim$Cv, matrix(0, 0, 0),
+                                s0, rep(TRUE, k))
+    expect_equal(cpp$s, minka_eta_reference(sim$Cv, flat, s0), tolerance = 1e-9)
+    expect_lte(cpp$eta_inner, 10)
+  }
+})
+
+test_that("Newton and Minka's fixed point reach the same eta magnitude", {
+  # The engine's Newton solves the fixed point's own stationarity equation, so
+  # the fixed point, run long enough to converge, must land on the same s.
+  set.seed(14)
+  k <- 6
+  v <- 300
+  sim <- simulate_lda_corpus(300, v, seq(0.05, 0.6, length.out = k),
+                             eta_magnitude = 80,
+                             shape = power_law_shape(k, v), mean_length = 60)
+  shp <- sim$shape / rowSums(sim$shape)
+  fixed <- minka_eta_reference(sim$Cv, shp, 30, method = "fixed",
+                               tol = 1e-12, max_iter = 5000)
+  root <- minka_eta_reference(sim$Cv, shp, 30)
+  expect_equal(fixed, root, tolerance = 1e-8)
+})
+
+test_that("an unbounded eta magnitude stops at its bound and says so", {
+  # Every topic's counts exactly proportional to the flat shape: no
+  # overdispersion at all, so the likelihood rises in s without limit.
+  v <- 20
+  Cv <- matrix(5L, v, 3)
+  Cd <- matrix(c(50L, 50L, 0L, 50L, 0L, 50L), 2, 3, byrow = TRUE)
+  out <- minka_estimators_cpp(Cd, c(0.5, 0.5, 0.5), Cv, matrix(0, 0, 0), 10,
+                              rep(TRUE, 3))
+  expect_true(out$eta_at_bound)
+  expect_equal(out$s, 1e4 * sum(Cv))
 })
 
 test_that("alpha is floored at 1e-6, where zero would be absorbing", {

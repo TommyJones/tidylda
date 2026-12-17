@@ -112,7 +112,8 @@ uint64_t draw_master_seed() {
 //'   this many iterations (at 1-based iterations t, 2t, ...). 0 is off. Updates
 //'   stop at \code{burnin} when \code{burnin > -1}.
 //' @param estimate_eta int, as \code{estimate_alpha}, for the pooled magnitude
-//'   of eta over the topics flagged in \code{eta_estimate_topics}.
+//'   of eta over the topics flagged in \code{eta_estimate_topics}, solved by a
+//'   safeguarded Newton iteration on the same equation as Minka's fixed point.
 //' @param eta_estimate_topics logical vector of length K, or NULL for all
 //'   topics: which topics' eta magnitude is estimated.
 //' @return Returns a list of counts and diagnostics. \code{Cd} and
@@ -120,6 +121,8 @@ uint64_t draw_master_seed() {
 //'   words by topics (D17). Only the pair the caller can use is materialized:
 //'   \code{Cd}/\code{Cv} when \code{burnin} is -1, \code{Cd_mean}/
 //'   \code{Cv_mean} otherwise. The other pair comes back 0 x 0.
+//'   \code{eta_at_bound} is TRUE when the last eta update stopped at a bound
+//'   of the magnitude, which happens when the data put no limit on it.
 // [[Rcpp::export]]
 Rcpp::List fit_lda_warp(
     const arma::sp_mat&                           dtm_in,
@@ -344,6 +347,9 @@ Rcpp::List fit_lda_warp(
       for (std::size_t k = 0; k < K; k++) eta_row0[k] += e[v * K + k];
   }
   bool eta_was_estimated = false;
+  // Whether the LAST eta update stopped at a bound of the magnitude (see
+  // minka_eta_magnitude): the R side warns, since the data then set no limit.
+  bool eta_at_bound = false;
 
   // The trace: (1-based iteration, alpha_0, eta magnitude) at every update.
   // The magnitude is the mean row sum over the topics being estimated, or over
@@ -634,9 +640,11 @@ Rcpp::List fit_lda_warp(
         if (eta_is_scalar) {
           // Flat shape: m_kv = 1/V everywhere, eta per entry = s / V.
           const double s0 = eta_scalar_value * static_cast<double>(V);
-          const double s1 = minka_eta_magnitude(
+          const EtaMagnitudeResult r = minka_eta_magnitude(
               Cv.data(), Ck.data(), V, K, eta_est,
               [](std::size_t, std::size_t) { return 0.0; }, true, s0);
+          const double s1 = r.s;
+          eta_at_bound = r.at_bound;
           eta_scalar_value = s1 / static_cast<double>(V);
           eta.set_scalar(eta_scalar_value);
         } else {
@@ -647,12 +655,14 @@ Rcpp::List fit_lda_warp(
 
           const double* e = eta_in.begin();
           const double* row0 = eta_row0.data();
-          const double s1 = minka_eta_magnitude(
+          const EtaMagnitudeResult r = minka_eta_magnitude(
               Cv.data(), Ck.data(), V, K, eta_est,
               [e, row0, K](std::size_t v, std::size_t k) {
                 return row0[k] > 0.0 ? e[v * K + k] / row0[k] : 0.0;
               },
               false, s0);
+          const double s1 = r.s;
+          eta_at_bound = r.at_bound;
 
           for (std::size_t k = 0; k < K; k++)
             if (eta_est[k] && eta_row0[k] > 0.0) eta_factor[k] = s1 / eta_row0[k];
@@ -1042,6 +1052,7 @@ Rcpp::List fit_lda_warp(
     _["log_likelihood"] = ll_out,
     _["alpha"]          = alpha,
     _["eta"]            = eta_out,
-    _["hyper_trace"]    = trace_out
+    _["hyper_trace"]    = trace_out,
+    _["eta_at_bound"]   = eta_at_bound
   );
 }

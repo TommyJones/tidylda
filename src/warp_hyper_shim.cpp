@@ -22,7 +22,8 @@ using namespace Rcpp;
 //' @param s double, starting eta magnitude
 //' @param estimate LogicalVector, which topics' magnitude is estimated
 //' @return list with the updated \code{alpha}, the updated magnitude \code{s},
-//'   and the inner iterations the alpha update used
+//'   the inner iterations each update used, and whether the magnitude stopped
+//'   at a bound
 // [[Rcpp::export]]
 Rcpp::List minka_estimators_cpp(const IntegerMatrix& Cd,
                                 const NumericVector& alpha,
@@ -56,10 +57,12 @@ Rcpp::List minka_estimators_cpp(const IntegerMatrix& Cd,
 
   const bool flat = shape.nrow() == 0;
   const double* sp = flat ? nullptr : shape.begin();
-  const double s_new = warp::minka_eta_magnitude(
+  const warp::EtaMagnitudeResult r = warp::minka_eta_magnitude(
       cv.data(), ck.data(), V, K, est,
       [sp, K](std::size_t v, std::size_t k) { return sp[v * K + k]; },
       flat, s);
 
-  return List::create(_["alpha"] = a, _["s"] = s_new, _["alpha_inner"] = inner);
+  return List::create(_["alpha"] = a, _["s"] = r.s, _["alpha_inner"] = inner,
+                      _["eta_inner"] = r.iterations,
+                      _["eta_at_bound"] = r.at_bound);
 }

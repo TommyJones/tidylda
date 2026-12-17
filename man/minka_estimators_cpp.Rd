@@ -22,7 +22,8 @@ matrix means a flat shape (1 / V everywhere)}
 }
 \value{
 list with the updated \code{alpha}, the updated magnitude \code{s},
-  and the inner iterations the alpha update used
+  the inner iterations each update used, and whether the magnitude stopped
+  at a bound
 }
 \description{
 Run the engine's Minka estimators on supplied counts (testing only)

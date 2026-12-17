@@ -11,7 +11,8 @@
 #' @param s double, starting eta magnitude
 #' @param estimate LogicalVector, which topics' magnitude is estimated
 #' @return list with the updated \code{alpha}, the updated magnitude \code{s},
-#'   and the inner iterations the alpha update used
+#'   the inner iterations each update used, and whether the magnitude stopped
+#'   at a bound
 minka_estimators_cpp <- function(Cd, alpha, Cv, shape, s, estimate) {
     .Call(`_tidylda_minka_estimators_cpp`, Cd, alpha, Cv, shape, s, estimate)
 }
@@ -41,7 +42,8 @@ minka_estimators_cpp <- function(Cd, alpha, Cv, shape, s, estimate) {
 #'   this many iterations (at 1-based iterations t, 2t, ...). 0 is off. Updates
 #'   stop at \code{burnin} when \code{burnin > -1}.
 #' @param estimate_eta int, as \code{estimate_alpha}, for the pooled magnitude
-#'   of eta over the topics flagged in \code{eta_estimate_topics}.
+#'   of eta over the topics flagged in \code{eta_estimate_topics}, solved by a
+#'   safeguarded Newton iteration on the same equation as Minka's fixed point.
 #' @param eta_estimate_topics logical vector of length K, or NULL for all
 #'   topics: which topics' eta magnitude is estimated.
 #' @return Returns a list of counts and diagnostics. \code{Cd} and
@@ -49,6 +51,8 @@ minka_estimators_cpp <- function(Cd, alpha, Cv, shape, s, estimate) {
 #'   words by topics (D17). Only the pair the caller can use is materialized:
 #'   \code{Cd}/\code{Cv} when \code{burnin} is -1, \code{Cd_mean}/
 #'   \code{Cv_mean} otherwise. The other pair comes back 0 x 0.
+#'   \code{eta_at_bound} is TRUE when the last eta update stopped at a bound
+#'   of the magnitude, which happens when the data put no limit on it.
 fit_lda_warp <- function(dtm_in, Cd_start, alpha_in, eta_in, iterations, burnin, calc_likelihood, Beta_in, freeze_topics = FALSE, likelihood_every = 10L, mh_steps = 1L, threads = 1L, verbose = TRUE, estimate_alpha = 0L, estimate_eta = 0L, eta_estimate_topics = NULL) {
     .Call(`_tidylda_fit_lda_warp`, dtm_in, Cd_start, alpha_in, eta_in, iterations, burnin, calc_likelihood, Beta_in, freeze_topics, likelihood_every, mh_steps, threads, verbose, estimate_alpha, estimate_eta, eta_estimate_topics)
 }

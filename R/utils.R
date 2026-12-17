@@ -1063,6 +1063,18 @@ new_tidylda <- function(
         eta_magnitude = trace[3, ]
       ))
     }
+
+    if (isTRUE(lda$eta_at_bound)) {
+      warning(
+        "The estimated eta magnitude stopped at its upper bound (",
+        signif(trace[3, ncol(trace)], 4),
+        "). The estimated topics' word counts are no more spread out than ",
+        "sampling from their prior shape would produce, so the data put no ",
+        "upper limit on it. The bound is 10,000 times the tokens in those ",
+        "topics, where the prior outweighs the data.",
+        call. = FALSE
+      )
+    }
   }
   
   

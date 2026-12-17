@@ -105,21 +105,44 @@ minka_alpha_reference <- function(Cd, alpha, floor_value = 1e-6,
 
 # Cv is V x K counts; shape is K x V (rows sum to 1); estimate is a logical
 # K-vector. Returns the pooled magnitude s.
-minka_eta_reference <- function(Cv, shape, s, estimate = rep(TRUE, ncol(Cv)),
-                                tol = 1e-6, max_iter = 20) {
+#
+# The engine solves g(s) = A(s) - B(s) = 0 by safeguarded Newton. This reference
+# solves it differently on purpose: method = "root" brackets the root of g in
+# log s and calls uniroot(); method = "fixed" runs Minka's fixed point
+# s <- s A / B, to show it reaches the same root.
+minka_eta_g <- function(Cv, shape, s, estimate = rep(TRUE, ncol(Cv))) {
   n_k <- colSums(Cv)
-  for (it in seq_len(max_iter)) {
-    num <- 0
-    for (k in which(estimate)) {
-      nz <- which(Cv[, k] > 0)
-      a <- s * shape[k, nz]
-      num <- num + sum(shape[k, nz] * (digamma(Cv[nz, k] + a) - digamma(a)))
-    }
-    denom <- sum(digamma(n_k[estimate] + s) - digamma(s))
-    new <- s * num / denom
-    rel <- abs(new - s) / s
-    s <- new
-    if (rel < tol) break
+  a_sum <- 0
+  for (k in which(estimate)) {
+    nz <- which(Cv[, k] > 0 & shape[k, ] > 0)
+    a <- s * shape[k, nz]
+    a_sum <- a_sum + sum(shape[k, nz] * (digamma(Cv[nz, k] + a) - digamma(a)))
   }
-  s
+  b_sum <- sum(digamma(n_k[estimate] + s) - digamma(s))
+  c(A = a_sum, B = b_sum)
+}
+
+minka_eta_reference <- function(Cv, shape, s, estimate = rep(TRUE, ncol(Cv)),
+                                method = c("root", "fixed"),
+                                tol = 1e-6, max_iter = 20) {
+  method <- match.arg(method)
+  if (method == "fixed") {
+    for (it in seq_len(max_iter)) {
+      ab <- minka_eta_g(Cv, shape, s, estimate)
+      new <- s * ab[["A"]] / ab[["B"]]
+      rel <- abs(new - s) / s
+      s <- new
+      if (rel < tol) break
+    }
+    return(s)
+  }
+  g <- function(u) {
+    ab <- minka_eta_g(Cv, shape, exp(u), estimate)
+    ab[["A"]] - ab[["B"]]
+  }
+  lo <- log(s) - 1
+  while (g(lo) < 0) lo <- lo - 1
+  hi <- log(s) + 1
+  while (g(hi) > 0) hi <- hi + 1
+  exp(stats::uniroot(g, c(lo, hi), tol = 1e-13)$root)
 }

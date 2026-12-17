@@ -19,6 +19,14 @@
 // Free asymmetric eta would estimate V parameters per topic from one draw
 // each, which is ill-posed; that is why only the magnitude is estimated.
 //
+// The eta magnitude is NOT solved by that fixed point but by a safeguarded
+// Newton iteration on the same stationarity equation, A(s) = B(s), where A and
+// B are the numerator and denominator above (see minka_eta_magnitude). Both
+// converge to the same s. Measured on 5M-token corpora, the fixed point needed
+// 11-17 inner iterations in tidylda() and hit the 20-iteration cap on every
+// update in refit(); Newton needs a handful. Alpha keeps MALLET's fixed point:
+// its estimator costs about 0.1 ms.
+//
 // THE DIGAMMA DIFFERENCE. For integer n, psi(n + a) - psi(a) is exactly
 // sum_{i=0}^{n-1} 1/(a + i). MALLET's histogram trick exploits that: when many
 // terms share the same a, histogram the counts n and accumulate the reciprocal
@@ -44,6 +52,7 @@
 #include <cstddef>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 
 namespace warp {
 
@@ -57,6 +66,25 @@ constexpr int    kMinkaMaxIter  = 20;
 // gives it a single token, the numerator picks up a 1/alpha_k = 1e6 term and
 // the next update pulls it straight back up.
 constexpr double kAlphaFloor    = 1e-6;
+
+// psi'(a) - psi'(n + a) for integer n >= 0, together with the digamma
+// difference: both come from the same reciprocal sum, sum 1/(a+i) and
+// sum 1/(a+i)^2, so the Newton update gets its second derivative almost free.
+inline void digamma_trigamma_diff(double n, double a, double& d1, double& d2) {
+  d1 = 0.0; d2 = 0.0;
+  if (n <= 0.0) return;
+  if (n <= 16.0) {
+    const int ni = static_cast<int>(n);
+    for (int i = 0; i < ni; i++) {
+      const double r = 1.0 / (a + i);
+      d1 += r;
+      d2 += r * r;
+    }
+    return;
+  }
+  d1 = R::digamma(n + a) - R::digamma(a);
+  d2 = R::trigamma(a) - R::trigamma(n + a);
+}
 
 // psi(n + a) - psi(a) for integer n >= 0. Exact reciprocal sum when n is small,
 // where it is both cheaper than two digamma calls and free of cancellation.
@@ -146,27 +174,70 @@ inline int minka_alpha(const AlphaHistograms& h, std::vector<double>& alpha,
 }
 
 
-// One Minka eta-magnitude update, iterated to convergence.
+// The eta-magnitude estimate: s maximizing the Dirichlet-multinomial
+// likelihood of the estimated topics' counts with each shape m_k held fixed.
 //
-//   numer(s) = sum over estimated topics k, nonzero Cv[v][k]:
-//                m_kv * (psi(n_kv + s m_kv) - psi(s m_kv))
-//   denom(s) = sum over estimated topics k: psi(n_k + s) - psi(s)
+//   A(s)  = sum over estimated k, nonzero n_kv:  m_kv [psi(n_kv + s m_kv) - psi(s m_kv)]
+//   B(s)  = sum over estimated k:                psi(n_k + s) - psi(s)
+//   g(s)  = A(s) - B(s)          (the derivative of the log likelihood in s)
+//   g'(s) = -sum m_kv^2 [psi'(s m_kv) - psi'(n_kv + s m_kv)]
+//           + sum_k [psi'(s) - psi'(n_k + s)]
 //
-// `shape(v, k)` returns m_kv; `flat` says every m_kv equals 1/V, which enables
-// the histogram path. Cv is V x K word-major. Returns the new s.
+// Minka's fixed point s <- s A/B stops where g = 0; so does this. Newton runs in
+// u = log s (s stays positive; Minka's advice for precision parameters):
+// u <- u - g / (s g'). It is safeguarded with a bracket: g > 0 means the root
+// lies above, g < 0 below. Once the root is bracketed on both sides, a Newton
+// step that leaves the bracket is replaced by bisection. Before that, steps are
+// capped at a factor of 10; where g' >= 0 (not locally concave, as far from
+// the root) a factor-of-10 step toward the root replaces Newton; and if
+// Newton's steps stop shrinking, the step doubles. The fixed point is no use
+// as a fallback: far from the root it moves s by a tiny fraction per step.
 //
-// The non-flat numerator is accumulated per word into `per_word`, then summed in
-// word order, so the result is independent of how a caller might parallelize
-// the per-word loop (here it runs serially on the main thread).
-template <typename ShapeFn>
-double minka_eta_magnitude(const int* Cv, const long* Ck,
-                           std::size_t V, std::size_t K,
-                           const std::vector<bool>& estimate,
-                           ShapeFn shape, bool flat, double s) {
-  if (!(s > 0.0)) return s;
+// BOUNDS. s is kept in [kEtaMagMin, s_max], s_max = max(kEtaMagMaxPerToken *
+// tokens in the estimated topics, starting s). If the estimated topics' counts
+// are no more spread out than multinomial draws from their shapes, g stays
+// positive for every s: the likelihood keeps rising toward infinity, and the
+// prior should pin the topics to their shapes. Past s_max the prior outweighs
+// the data ten thousand to one and the likelihood is flat to machine precision,
+// so s stops there and at_bound reports it, for the caller to tell the user.
+//
+// Convergence: |change in u| < kMinkaTol (a relative change in s), or
+// kMinkaMaxIter iterations. The rule is the same as for alpha; quadratic
+// convergence makes the final error far smaller than the tolerance.
+//
+// WHICH TERMS. Cv is V x K word-major. With every topic estimated (tidylda()),
+// the nonzeros are read straight from Cv on each iteration. With some topics
+// estimated (refit(): only the added ones), the few relevant nonzeros are
+// collected once into a compact list first: scanning all of Cv on each
+// iteration to find them cost more than the arithmetic. `shape(v, k)` returns
+// m_kv; `flat` says every m_kv is 1/V, which allows MALLET's histogram trick
+// (one histogram of the counts, cumulative reciprocal sums). Sums run per word
+// and then in word order, so a future per-word parallel loop gives identical
+// results.
+constexpr double kEtaMagMin          = 1e-6;
+constexpr double kEtaMagMaxPerToken  = 1e4;
 
-  // Count histogram for the flat path: every nonzero count in an estimated
-  // topic, regardless of word.
+struct EtaMagnitudeResult {
+  double s;
+  int    iterations;
+  bool   at_bound;   // stopped at a bound with g pushing past it
+};
+
+template <typename ShapeFn>
+EtaMagnitudeResult minka_eta_magnitude(const int* Cv, const long* Ck,
+                                       std::size_t V, std::size_t K,
+                                       const std::vector<bool>& estimate,
+                                       ShapeFn shape, bool flat, double s) {
+  EtaMagnitudeResult res{s, 0, false};
+  if (!(s > 0.0) || !std::isfinite(s)) return res;
+
+  double n_tokens = 0.0;
+  std::size_t n_est = 0;
+  for (std::size_t k = 0; k < K; k++)
+    if (estimate[k]) { n_tokens += static_cast<double>(Ck[k]); n_est++; }
+  if (!(n_tokens > 0.0)) return res;  // the estimated topics hold no tokens
+
+  // Flat shape: one histogram of every nonzero count in an estimated topic.
   std::vector<long> hist;
   if (flat) {
     std::size_t max_n = 0;
@@ -179,40 +250,133 @@ double minka_eta_magnitude(const int* Cv, const long* Ck,
         if (estimate[k] && Cv[v * K + k] > 0) hist[static_cast<std::size_t>(Cv[v * K + k])]++;
   }
 
-  std::vector<double> per_word(flat ? 0 : V, 0.0);
+  // Partial mask, non-flat shape: compact list of the relevant nonzeros, in
+  // word order, with offsets per word.
+  const bool compact = !flat && n_est < K;
+  std::vector<std::size_t> word_start;
+  std::vector<int> term_n;
+  std::vector<double> term_m;
+  if (compact) {
+    word_start.assign(V + 1, 0);
+    for (std::size_t v = 0; v < V; v++) {
+      word_start[v] = term_n.size();
+      const int* cv = Cv + v * K;
+      for (std::size_t k = 0; k < K; k++) {
+        if (!estimate[k] || cv[k] == 0) continue;
+        const double m = shape(v, k);
+        if (m <= 0.0) continue;
+        term_n.push_back(cv[k]);
+        term_m.push_back(m);
+      }
+    }
+    word_start[V] = term_n.size();
+  }
 
-  for (int it = 0; it < kMinkaMaxIter; it++) {
-    double denom = 0.0;
-    for (std::size_t k = 0; k < K; k++)
-      if (estimate[k]) denom += digamma_diff(static_cast<double>(Ck[k]), s);
-    if (!(denom > 0.0)) return s;  // the estimated topics hold no tokens
+  std::vector<double> per_word_a(flat ? 0 : V), per_word_h(flat ? 0 : V);
 
-    double numer = 0.0;
+  // A(s) and the A part of g'(s), i.e. -sum m^2 [psi'(sm) - psi'(n+sm)].
+  auto eval_a = [&](double s_now, double& A, double& Ap) {
+    A = 0.0; Ap = 0.0;
     if (flat) {
-      const double m = 1.0 / static_cast<double>(V);
-      numer = m * hist_digamma_sum(hist, s * m);
-    } else {
-      for (std::size_t v = 0; v < V; v++) {
-        double acc = 0.0;
+      const double m = 1.0 / static_cast<double>(V), a = s_now * m;
+      double c1 = 0.0, c2 = 0.0, t1 = 0.0, t2 = 0.0;
+      for (std::size_t n = 1; n < hist.size(); n++) {
+        const double r = 1.0 / (a + static_cast<double>(n - 1));
+        c1 += r; c2 += r * r;
+        if (hist[n] != 0) {
+          t1 += static_cast<double>(hist[n]) * c1;
+          t2 += static_cast<double>(hist[n]) * c2;
+        }
+      }
+      A = m * t1; Ap = -m * m * t2;
+      return;
+    }
+    for (std::size_t v = 0; v < V; v++) {
+      double acc1 = 0.0, acc2 = 0.0, d1, d2;
+      if (compact) {
+        for (std::size_t j = word_start[v]; j < word_start[v + 1]; j++) {
+          const double m = term_m[j];
+          digamma_trigamma_diff(static_cast<double>(term_n[j]), s_now * m, d1, d2);
+          acc1 += m * d1; acc2 += m * m * d2;
+        }
+      } else {
         const int* cv = Cv + v * K;
         for (std::size_t k = 0; k < K; k++) {
           if (!estimate[k] || cv[k] == 0) continue;
           const double m = shape(v, k);
           if (m <= 0.0) continue;
-          acc += m * digamma_diff(static_cast<double>(cv[k]), s * m);
+          digamma_trigamma_diff(static_cast<double>(cv[k]), s_now * m, d1, d2);
+          acc1 += m * d1; acc2 += m * m * d2;
         }
-        per_word[v] = acc;
       }
-      for (std::size_t v = 0; v < V; v++) numer += per_word[v];
+      per_word_a[v] = acc1; per_word_h[v] = acc2;
     }
+    for (std::size_t v = 0; v < V; v++) { A += per_word_a[v]; Ap -= per_word_h[v]; }
+  };
 
-    const double upd = s * numer / denom;
-    if (!(upd > 0.0) || !std::isfinite(upd)) return s;
-    const double rel = std::fabs(upd - s) / s;
-    s = upd;
-    if (rel < kMinkaTol) break;
+  const double u_min = std::log(kEtaMagMin);
+  const double u_max = std::log(std::max(kEtaMagMaxPerToken * n_tokens, s));
+  const double max_step = std::log(10.0);
+  const double inf = std::numeric_limits<double>::infinity();
+
+  double u = std::min(u_max, std::max(u_min, std::log(s)));
+  double lo = -inf, hi = inf;
+  double g = 0.0;
+  double prev_step = 0.0;
+
+  int it = 0;
+  for (; it < kMinkaMaxIter; it++) {
+    const double s_now = std::exp(u);
+    double A, Ap;
+    eval_a(s_now, A, Ap);
+    double B = 0.0, Bp = 0.0;
+    for (std::size_t k = 0; k < K; k++) {
+      if (!estimate[k]) continue;
+      double d1, d2;
+      digamma_trigamma_diff(static_cast<double>(Ck[k]), s_now, d1, d2);
+      B += d1; Bp += d2;   // g' gets +sum [psi'(s) - psi'(n_k + s)]
+    }
+    g = A - B;
+    const double gp = Ap + Bp;
+    if (!std::isfinite(g) || !std::isfinite(gp)) break;
+    if (g == 0.0) { it++; break; }
+    if (g > 0.0) lo = u; else hi = u;
+
+    // Newton's step, where it is valid: g' < 0 (locally concave), so the step
+    // points the way g says the root lies.
+    const double dir = (g > 0.0) ? 1.0 : -1.0;
+    const bool bracketed = std::isfinite(lo) && std::isfinite(hi);
+    double step = (gp < 0.0) ? -g / (s_now * gp) : inf;
+    double u_new;
+    if (bracketed) {
+      u_new = u + step;
+      if (!std::isfinite(u_new) || !(u_new > lo && u_new < hi))
+        u_new = 0.5 * (lo + hi);  // bisection
+    } else {
+      // Still searching for the far side of the root. Without a valid Newton
+      // step, move a factor of 10 toward it. With one, take it -- unless the
+      // steps have stopped shrinking (Newton converges quadratically, so they
+      // shrink fast near a root; steady steps mean g is decaying toward an
+      // unbounded maximum), and then double the previous step instead.
+      if (!std::isfinite(step)) {
+        step = dir * max_step;
+      } else if (prev_step * dir > 0.0 && std::fabs(step) >= 0.5 * std::fabs(prev_step)) {
+        step = dir * std::max(std::fabs(step), 2.0 * std::fabs(prev_step));
+      }
+      step = dir * std::min(std::fabs(step), max_step);
+      u_new = u + step;
+    }
+    u_new = std::min(u_max, std::max(u_min, u_new));
+    const double change = std::fabs(u_new - u);
+    prev_step = u_new - u;
+    u = u_new;
+    if (change < kMinkaTol) { it++; break; }
   }
-  return s;
+
+  res.s = std::exp(u);
+  res.iterations = it;
+  res.at_bound = (u >= u_max && g > 0.0) || (u <= u_min && g < 0.0);
+  return res;
 }
 
 }  // namespace warp

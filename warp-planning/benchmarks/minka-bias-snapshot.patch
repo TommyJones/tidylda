@@ -1,0 +1,215 @@
+diff --git a/src/warp_lda.cpp b/src/warp_lda.cpp
+index 3428241..f098a18 100644
+--- a/src/warp_lda.cpp
++++ b/src/warp_lda.cpp
+@@ -58,6 +58,9 @@
+ #include <RcppArmadillo.h>
+ #include <progress.hpp>
+ #include <RcppThread.h>
++#include <cstdlib>
++#include <fstream>
++#include <string>
+ #include <memory>
+ #include <vector>
+ #include <cmath>
+@@ -284,6 +287,33 @@ Rcpp::List fit_lda_warp(
+     corpus.finalize();
+   }
+ 
++  // DIAGNOSTIC (scratch build only): replace the informed initialization with
++  // given assignments. TIDYLDA_INIT_Z names a file of int32 quadruples
++  // (doc, word, topic, count), 0-based, sorted by doc then word; each doc's
++  // tokens are stored grouped by word in ascending order, so a pointer walk
++  // assigns them. Any mismatch stops the fit.
++  if (const char* zf = std::getenv("TIDYLDA_INIT_Z")) {
++    std::ifstream in(zf, std::ios::binary);
++    std::vector<int> q;
++    int buf[4];
++    while (in.read(reinterpret_cast<char*>(buf), sizeof buf)) q.insert(q.end(), buf, buf + 4);
++    std::size_t at = 0;
++    for (std::size_t d = 0; d < D; d++) {
++      token_t i = corpus.doc_begin(d);
++      while (at < q.size() && static_cast<std::size_t>(q[at]) == d) {
++        const int w = q[at + 1], k = q[at + 2], n = q[at + 3];
++        for (int r = 0; r < n; r++, i++) {
++          if (i >= corpus.doc_end(d) || static_cast<int>(corpus.word_of(i)) != w)
++            Rcpp::stop("TIDYLDA_INIT_Z: mismatch at doc %d word %d", (int)d, w);
++          corpus.set_token(i, static_cast<word_t>(w), static_cast<topic_t>(k));
++        }
++        at += 4;
++      }
++      if (i != corpus.doc_end(d)) Rcpp::stop("TIDYLDA_INIT_Z: doc %d not filled", (int)d);
++    }
++    if (at != q.size()) Rcpp::stop("TIDYLDA_INIT_Z: unused entries");
++  }
++
+   // ---- priors ----
+   // Not const: Minka estimation (warp_hyper.h) updates both priors in place.
+   // When estimate_alpha and estimate_eta are 0, neither is ever touched.
+@@ -408,6 +438,28 @@ Rcpp::List fit_lda_warp(
+       Cv[corpus.word_of(i) * K + corpus.old_z(i)]++;
+ 
+ 
++  // DIAGNOSTIC (scratch build only): TIDYLDA_EXACT runs an EXACT MH sampler.
++  // Each proposal is drawn fresh from the CURRENT counts with the token itself
++  // left out (copy the topic of a random OTHER token of the same word or
++  // document, or draw from the prior part), and accepted with warpLDA's ratio
++  // with the "-1" restored and a current C_k. The other view's factors cancel
++  // exactly, so this is Metropolis-within-Gibbs on the collapsed conditional.
++  // Single thread only: it keeps global current counts (Xd, Xv, Xk).
++  const bool exact = std::getenv("TIDYLDA_EXACT") != nullptr;
++  if (exact && (pool || freeze_topics))
++    stop("TIDYLDA_EXACT needs threads = 1 and estimated topics");
++  std::vector<int> Xd, Xv;
++  std::vector<long> Xk;
++  std::vector<std::size_t> tok_doc;
++  std::vector<double> eta_colsum;
++  if (exact) {
++    Xd = Cd; Xv = Cv; Xk = Ck;
++    tok_doc.resize(N);
++    for (std::size_t d = 0; d < D; d++)
++      for (token_t i = corpus.doc_begin(d); i < corpus.doc_end(d); i++) tok_doc[i] = d;
++    eta_colsum.assign(V, 0.0);
++  }
++
+   const bool averaging = (burnin > -1);
+   std::vector<long> Cd_sum(averaging ? D * K : 0, 0);
+   std::vector<long> Cv_sum((averaging && !freeze_topics) ? V * K : 0, 0);
+@@ -499,7 +551,44 @@ Rcpp::List fit_lda_warp(
+   // =========================================================================
+   // Main loop
+   // =========================================================================
++  // Exact mode: a word-proposal for token i from C^v_{.v} without i, plus eta_{.v}.
++  auto exact_word_prop = [&](token_t i, Xoshiro256pp& rng) -> topic_t {
++    const std::size_t v = corpus.word_of(i);
++    const token_t b = corpus.word_begin(v);
++    const std::size_t nv = corpus.word_end(v) - b;
++    if (rng.unif() * (static_cast<double>(nv - 1) + eta_colsum[v]) < static_cast<double>(nv - 1)) {
++      token_t j;
++      do { j = corpus.word_token(b + rng.below(nv)); } while (j == i);
++      return corpus.old_z(j);
++    }
++    const float* e = eta.column(v);
++    double u = rng.unif() * eta_colsum[v];
++    for (std::size_t k = 0; k + 1 < K; k++) { u -= e[k]; if (u < 0) return static_cast<topic_t>(k); }
++    return static_cast<topic_t>(K - 1);
++  };
++  // Exact mode: a doc-proposal for token i from C^d_{d.} without i, plus alpha.
++  auto exact_doc_prop = [&](token_t i, Xoshiro256pp& rng) -> topic_t {
++    const std::size_t d = tok_doc[i];
++    const token_t b = corpus.doc_begin(d);
++    const std::size_t nd = corpus.doc_end(d) - b;
++    if (rng.unif() * (static_cast<double>(nd - 1) + alpha_bar) < static_cast<double>(nd - 1)) {
++      token_t j;
++      do { j = b + rng.below(nd); } while (j == i);
++      return corpus.old_z(j);
++    }
++    return static_cast<topic_t>(alpha_alias.sample(rng.unif(), rng.unif()));
++  };
++
+   for (std::size_t t = 0; t < iterations; t++) {
++    if (exact) {
++      // eta may have been re-estimated; its column sums feed the prior part.
++      for (std::size_t v = 0; v < V; v++) {
++        const float* e = eta.column(v);
++        double sum = 0.0;
++        for (std::size_t k = 0; k < K; k++) sum += e[k];
++        eta_colsum[v] = sum;
++      }
++    }
+ 
+     const bool accumulate = averaging && static_cast<int>(t) >= burnin;
+ 
+@@ -528,7 +617,7 @@ Rcpp::List fit_lda_warp(
+       for (token_t i = begin; i < end; i++) {
+         for (std::size_t m = 0; m < mh_steps; m++) {
+           const topic_t k  = corpus.old_z(i);
+-          const topic_t kp = corpus.proposal(i, m);
++          const topic_t kp = exact ? exact_word_prop(i, rng) : corpus.proposal(i, m);
+           if (kp == k) continue;
+ 
+           // pi_w. The (C_k + eta_bar) factor exists only because beta is
+@@ -536,12 +625,21 @@ Rcpp::List fit_lda_warp(
+           // fixed beta_hat, which cancels against q_w exactly, leaving just the
+           // document ratio.
+           const double accept =
+-              freeze_topics
++              exact
++                  ? ((Xd[d * K + kp] + alpha[kp]) / (Xd[d * K + k] - 1 + alpha[k])) *
++                    ((Xk[k] - 1 + eta_bar[k]) / (Xk[kp] + eta_bar[kp]))
++              : freeze_topics
+                   ? ((Cd_d[kp] + alpha[kp]) / (Cd_d[k] + alpha[k]))
+                   : ((Cd_d[kp] + alpha[kp]) / (Cd_d[k] + alpha[k])) *
+                     ((Ck[k] + eta_bar[k]) / (Ck[kp] + eta_bar[kp]));
+ 
+           if (rng.unif() < accept) {
++            if (exact) {
++              const std::size_t v = corpus.word_of(i);
++              Xd[d * K + kp]++; Xd[d * K + k]--;
++              Xv[v * K + kp]++; Xv[v * K + k]--;
++              Xk[kp]++; Xk[k]--;
++            }
+             // C_doc must be maintained here, not just rebuilt in step 0: it is
+             // accumulated into Cd_sum below and exported, so it has to keep
+             // matching old_z through the whole accept loop. Dropping these two
+@@ -754,6 +852,28 @@ Rcpp::List fit_lda_warp(
+       }
+     }
+ 
++    // DIAGNOSTIC (scratch build only): snapshot consistent counts at the
++    // doc -> word boundary, where Cd is exact; Cv is rebuilt from old_z.
++    {
++      const char* dd = std::getenv("TIDYLDA_DUMP_DIR");
++      const char* de = std::getenv("TIDYLDA_DUMP_EVERY");
++      const char* ds = std::getenv("TIDYLDA_DUMP_START");
++      const long every = de ? std::atol(de) : 0;
++      const long start = ds ? std::atol(ds) : 0;
++      const long it1d = static_cast<long>(t) + 1;
++      if (dd && every > 0 && it1d > start && (it1d - start) % every == 0) {
++        std::vector<int> cv_snap(V * K, 0);
++        for (std::size_t w = 0; w < V; w++)
++          for (token_t i = corpus.word_begin(w); i < corpus.word_end(w); i++)
++            cv_snap[w * K + corpus.old_z(corpus.word_token(i))]++;
++        std::string base = std::string(dd) + "/" + std::to_string(it1d);
++        std::ofstream fd(base + "_cd.bin", std::ios::binary);
++        fd.write(reinterpret_cast<const char*>(Cd.data()), sizeof(int) * Cd.size());
++        std::ofstream fv(base + "_cv.bin", std::ios::binary);
++        fv.write(reinterpret_cast<const char*>(cv_snap.data()), sizeof(int) * cv_snap.size());
++      }
++    }
++
+     // -----------------------------------------------------------------------
+     // WORD PASS: resolve doc-proposals, draw word-proposals
+     // -----------------------------------------------------------------------
+@@ -794,7 +914,7 @@ Rcpp::List fit_lda_warp(
+         const token_t tok = corpus.word_token(i);
+         for (std::size_t m = 0; m < mh_steps; m++) {
+           const topic_t k  = corpus.old_z(tok);
+-          const topic_t kp = corpus.proposal(tok, m);
++          const topic_t kp = exact ? exact_doc_prop(tok, rng) : corpus.proposal(tok, m);
+           if (kp == k) continue;
+ 
+           // pi_d. Frozen topics reduce to the ratio of fixed beta_hat entries:
+@@ -804,12 +924,21 @@ Rcpp::List fit_lda_warp(
+           const double e_k  = freeze_topics ? 0.0 : static_cast<double>(eta_w[k]);
+ 
+           const double accept =
+-              freeze_topics
++              exact
++                  ? ((Xv[w * K + kp] + e_kp) / (Xv[w * K + k] - 1 + e_k)) *
++                    ((Xk[k] - 1 + eta_bar[k]) / (Xk[kp] + eta_bar[kp]))
++              : freeze_topics
+                   ? (beta_w[kp] / beta_w[k])
+                   : ((Cv_w[kp] + e_kp) / (Cv_w[k] + e_k)) *
+                     ((Ck[k] + eta_bar[k]) / (Ck[kp] + eta_bar[kp]));
+ 
+           if (rng.unif() < accept) {
++            if (exact) {
++              const std::size_t d = tok_doc[tok];
++              Xd[d * K + kp]++; Xd[d * K + k]--;
++              Xv[w * K + kp]++; Xv[w * K + k]--;
++              Xk[kp]++; Xk[k]--;
++            }
+             if (!freeze_topics) {
+               Cv_w[kp]++;
+               Cv_w[k]--;

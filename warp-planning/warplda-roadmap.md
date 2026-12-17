@@ -80,13 +80,15 @@ repository root.
 | **Branch** | `minka` (from `main` at `bdf8f70`); the warpLDA project itself is merged and shipped |
 | **Base commit** | `bdf8f70` |
 | **Current phase** | Minka estimation of the priors, §6.9. Built and verified on `minka`; awaiting the maintainer's review before merging to `main` |
-| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement; then the eta update and $C^v$ rebuild parallelized by word; then D25, eta estimated as one multiplier on the supplied prior |
+| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement; then the eta update and $C^v$ rebuild parallelized by word; then D25, eta estimated as one multiplier on the supplied prior; then the estimation bias diagnosed (scratch-only diagnostics, MALLET control, exact-sampler test) |
 | **In flight** | Nothing. |
 
-**Next action:** maintainer review of `minka`, then merge to `main`. Open for
-the maintainer's larger study: the fitted $\boldsymbol\eta$ magnitude runs
-about 10% above the complete-data estimate (§6.9), with a decisive check written
-down there.
+**Next action:** maintainer review of `minka`, then merge to `main`. The
+estimation bias (eta's magnitude about +10%, alpha_0 about -8%) is diagnosed in
+§6.9 (2026-12-16): it is warpLDA's approximate MH sampler, not the estimators.
+An exact scratch sampler and MALLET both remove it; the exact sampler costs
+1.7-2.8x per iteration on one thread, plus lock-free parallelism. Whether to
+offer exactness is an open, undecided design question for the maintainer.
 
 **Earlier status (warpLDA project, 2026-08-23).** All scheduled phases done;
 release prep for 0.1.0 followed. Phase 7 closed as measured-and-declined; Phase
@@ -1424,20 +1426,72 @@ all, and its $\alpha$ error is large for that reason rather than because of the
 estimator.
 
 **Open observation: the fitted $\boldsymbol\eta$ magnitude runs about 10% above
-the oracle.** Consistent in sign and size across shapes, seeds, and run lengths
-(400, 1500 and 4000 iterations give the same gap), so it is not slow mixing; and
-the estimators agree with the R reference to 1e-15, so it is not the code.
-Hypothesis, not established: the update is stochastic EM, re-estimating from
-assignments sampled *under the current* $\boldsymbol\eta$. A larger
-$\boldsymbol\eta$ makes sampled assignments conform to the prior's shape, the
-counts look less overdispersed, and the next estimate rises, so the fixed point
-sits above the complete-data estimate. The flat case argues for this: there the
-oracle is unbiased and the fit is still +10%. **The decisive check, not run:**
-sample with $\boldsymbol\eta$ fixed at the truth and apply the estimator once
-to the final counts. If that matches the oracle on average while the loop does
-not, the feedback explanation holds. The maintainer's planned larger study is
-the place to settle it. The $\alpha_0$ shortfall (-3% / -8%) may be the same
-effect in the other direction.
+the oracle**, and $\alpha_0$ 3-8% below it. Consistent in sign and size across
+shapes, seeds, and run lengths, so it is not slow convergence of the estimate;
+the estimators match the R reference to 1e-15, so it is not their code.
+
+*Diagnosed 2026-12-16* (`minka-bias-diagnostic.R`, needs the unshipped snapshot
+hook in `minka-bias-snapshot.patch`; full table in `minka-review.md`). Priors
+held at the truth, 20 seeds per shape, 100 count snapshots per run:
+
+- **One sample per update is not the cause.** Estimating from one snapshot or
+  from the likelihood averaged over 5, 20 or 100 snapshots differs by under 0.5
+  points. MALLET-style averaging or stochastic-approximation EM would not help.
+- **The bias is present with the priors at the truth**: $\boldsymbol\eta$ +2.7%
+  (matrix) and +8.6% (flat) above the oracle, $\alpha_0$ -1.4% and -10.3%. The
+  estimation loop's feedback adds the rest in the matrix case (to +8.2%).
+- **So it is not the words-only target either:** by Fisher's identity, exact
+  posterior draws at the true priors give a score with zero mean over data
+  sets, and the flat oracle is unbiased (+1.6%).
+- **Not topic recovery:** recovered and unrecovered seeds show the same bias.
+
+*Follow-up, same day* (`minka-bias-trueinit.R`): priors at the truth, chains
+started at the simulation's TRUE assignments (an exact posterior draw, so an
+exact sampler would keep the estimates' mean at the oracle, as in Geweke's
+"getting it right" test) drift away and settle at $\boldsymbol\eta$ about +3%
+and $\alpha_0$ -2% to -4%, 10+ standard errors. **The sampler's stationary
+distribution is not the exact posterior.** In the matrix case the informed
+start settles at the same values. In the flat case it settles further out
+(+8.6%, -10.4%) and the two do not meet in 1000 iterations: a separate,
+initialization-dependent mode.
+
+Mechanism: the MH ratios (design notes, "The Metropolis-Hastings Derivation")
+use counts that include the moving token, as the reference `LDA.hpp` does. The
+exact conditional excludes it, so neither proposal cancels exactly. The word
+proposal's correction factor is a $v$-indexed lookup in the doc pass, which the
+design exists to avoid. Add the delayed (stale) counts. **These are warpLDA's
+own approximations, not port bugs, and they bias every posterior summary, not
+just estimated priors.** The quality gates compare model quality, not
+stationary-distribution exactness, so they could not see this. Not a reason to
+reopen any decision yet.
+
+*MALLET control, same day* (`minka-mallet-compare.R`, MALLET 2.1.1, flat
+corpora only; MALLET estimates only a symmetric beta). MALLET's exact collapsed
+Gibbs sampler started at the truth with the priors fixed stays on the oracle
+(-0.1%, +0.0%), which also validates the test. MALLET estimating lands on the
+oracle: $\boldsymbol\eta$ +1.1% (2.1), $\alpha_0$ -0.3% (0.9), against
+tidylda's +10.9% and -7.9%. MALLET from a random start with fixed priors is
+still +4.4% and -3.9% after 1000 iterations, so slow mixing from non-truth
+starts is common to both samplers. **Conclusion: the estimation bias is
+warpLDA's sampler approximation, not the Minka estimators.**
+
+*Exact sampler, same day* (scratch only, `TIDYLDA_EXACT` in
+`minka-bias-snapshot.patch`; `minka-exact-check.R`). Proposals are drawn from
+the current counts without the token itself, and accepted with warpLDA's
+ratios with the "-1" restored and a current $C_k$. Exact
+Metropolis-within-Gibbs, one thread.
+- **It stays on the oracle from the truth start** (all within 0.6%).
+- **With estimation on, it removes almost all of the bias:**
+  $\boldsymbol\eta$ +2.9% and +1.6% (matrix, flat), $\alpha_0$ +0.0% and
+  -0.3%, against the shipped +8.2%/+10.9% and -2.8%/-7.9%. It also recovers
+  more flat-case topics (19 of 20 seeds against 15).
+- **Cost on one thread:** 1.7x per iteration at 0.3M tokens, 2.8x at 3M tokens
+  (K = 50), from scattered reads into the other view's tokens. Exactness also
+  gives up lock-free parallelism, which was not measured.
+- **Options, not decided:** an exact mode, an exact phase around the updates,
+  or documenting the approximation. Choosing one would be a new decision-log
+  entry. Small open residual: matrix $\boldsymbol\eta$ +2.9% under the exact
+  sampler.
 
 **`refit()` new topics do not collapse.** Over 20 seeds with `additional_k = 2`
 and `estimate_alpha = 1`, the smallest new-topic $\alpha$ was 0.089 and the new

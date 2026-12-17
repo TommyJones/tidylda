@@ -149,6 +149,16 @@ Fitting uses **warpLDA** (Chen et al.,
   each update are returned in \code{hyperparameter_trace} for checking
   convergence.
 
+  \strong{The estimates are approximate.} The estimators themselves are
+  exact, but they are applied to topic assignments from the warpLDA sampler,
+  whose approximations make its draws differ slightly from the exact
+  posterior. On simulated corpora this made the estimated magnitude of
+  \code{eta} about 10\% too large, and the sum of \code{alpha} about 3-8\%
+  too small, compared with the same estimators applied to the true topic
+  assignments. An exact collapsed Gibbs sampler with the same estimators
+  does not show the bias. This is under investigation; see
+  \url{https://github.com/TommyJones/tidylda/issues/85}.
+
   \code{optimize_alpha} is deprecated. Before version 0.1.0 it rescaled
   \code{alpha} by topic size every iteration while holding its sum fixed. It
   was ignored in 0.1.0, and is now mapped to \code{estimate_alpha = 1}, which

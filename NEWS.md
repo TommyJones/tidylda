@@ -31,6 +31,12 @@
       `alpha` and the magnitude of `eta` at each update, for checking
       convergence. It is absent when no estimation was requested.
     * Results stay identical at any thread count.
+    * **The estimates are approximate.** The estimators are exact, but the
+      warpLDA sampler's draws differ slightly from the exact posterior. On
+      simulated corpora this made the estimated magnitude of `eta` about 10%
+      too large and the sum of `alpha` about 3-8% too small, compared with the
+      same estimators on the true assignments; an exact collapsed Gibbs sampler
+      does not show this. Under investigation in #85.
 
 * **`optimize_alpha = TRUE` now means `estimate_alpha = 1`**, with a
     once-per-session deprecation warning, instead of being ignored. Before

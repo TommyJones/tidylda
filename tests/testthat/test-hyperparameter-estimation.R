@@ -72,12 +72,14 @@ test_that("optimize_alpha = TRUE maps to estimate_alpha = 1, with a warning", {
   expect_error(fit_small(optimize_alpha = "yes"), "must be logical")
 })
 
-# ---- 2. Defaults reproduce main exactly --------------------------------------
+# ---- 2. Defaults reproduce the pinned engine exactly -------------------------
 
-test_that("defaults of 0 reproduce main at bdf8f70 bit for bit", {
+# The fixture first pinned main at bdf8f70; D26 (issue #85) changed the sampler
+# on purpose and it was regenerated. See fixtures/make-engine-reference.R.
+test_that("defaults of 0 reproduce the D26 engine bit for bit", {
   skip_on_cran()
   source(test_path("fixtures", "reference-cases.R"), local = TRUE)
-  ref <- readRDS(test_path("fixtures", "main-bdf8f70.rds"))
+  ref <- readRDS(test_path("fixtures", "engine-d26.rds"))
   new <- run_reference_cases()
   for (nm in names(ref)) {
     expect_identical(new[[nm]], ref[[nm]], label = nm)

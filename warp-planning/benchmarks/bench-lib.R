@@ -65,6 +65,13 @@ BENCH_HP[["warp-fixed"]] <- BENCH_HP$warp
 BENCH_HP[["warp-minka"]] <- c(BENCH_HP$warp,
                               list(estimate_alpha = 10, estimate_eta = 10))
 
+# D26 arms (issue #85): the same two configurations on the corrected sampler.
+# Run with --lib pointing at a D26 build; the names only keep the results apart
+# from the pre-D26 runs above, which stay as the paired comparison's other arm
+# (D26 leaves initialization untouched, so same seed = same initial state).
+BENCH_HP[["d26-fixed"]] <- BENCH_HP[["warp-fixed"]]
+BENCH_HP[["d26-minka"]] <- BENCH_HP[["warp-minka"]]
+
 #' Hyperparameters for one engine
 bench_hp <- function(engine) {
   if (is.null(BENCH_HP[[engine]])) stop("No hyperparameters defined for engine '", engine, "'")

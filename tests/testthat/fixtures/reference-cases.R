@@ -1,6 +1,6 @@
-# reference-cases.R --- the fits pinned by main-bdf8f70.rds
+# reference-cases.R --- the fits pinned by engine-d26.rds
 #
-# Sourced both by make-main-reference.R (against installed main) and by
+# Sourced both by make-engine-reference.R (against an installed build) and by
 # test-hyperparameter-estimation.R (against the package under test), so the two
 # sides cannot drift apart. Uses only arguments that exist on main.
 keep_slots <- function(m) {

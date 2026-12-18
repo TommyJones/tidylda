@@ -438,6 +438,18 @@ the scheme looks valid under Gibbs and fails under MH.
    word pass still resolves doc-urn proposals. There is no $C_k$ term, so the
    path is exact even with threads.
 
+## Open before publication
+
+- Lemma 2 as a formal coupling: the process with the auxiliaries integrated
+  out is Markov, with the urn kernel.
+- Irreducibility written out for `mh_steps` > 1 and the doc urn's
+  random-token base.
+- Whether the $C_k$ snapshot error can be bounded, or removed by a further
+  augmentation: $\Gamma(C_k+\bar\eta_k)^{-1}$ remains in both conditionals.
+- The paper will contrast this with AliasLDA and LightLDA, which (on our
+  reading) correct stale proposals by evaluating the stored proposal
+  probability in the acceptance ratio. Check that against those papers first.
+
 ---
 
 # Computational Cost

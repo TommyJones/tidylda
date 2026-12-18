@@ -4,9 +4,9 @@
 
 * **Estimation of the priors following Minka, as in MALLET.** `tidylda()`
     and `refit()` gain `estimate_alpha` and `estimate_eta`. Both default to
-    `0`, which changes nothing: output is bit-identical to the previous
-    version under the same seed. A positive whole number `t` re-estimates
-    that prior every `t` iterations.
+    `0`, which turns estimation off and leaves the sampler exactly as it is
+    without it. A positive whole number `t` re-estimates that prior every
+    `t` iterations.
     * `estimate_alpha` estimates `alpha` as a full asymmetric vector, using
       MALLET's histogram form of the update. A scalar `alpha` comes back as a
       vector. Each entry is kept at or above `1e-6`, because zero cannot
@@ -31,12 +31,10 @@
       `alpha` and the magnitude of `eta` at each update, for checking
       convergence. It is absent when no estimation was requested.
     * Results stay identical at any thread count.
-    * **The estimates are approximate.** The estimators are exact, but the
-      warpLDA sampler's draws differ slightly from the exact posterior. On
-      simulated corpora this made the estimated magnitude of `eta` about 10%
-      too large and the sum of `alpha` about 3-8% too small, compared with the
-      same estimators on the true assignments; an exact collapsed Gibbs sampler
-      does not show this. Under investigation in #85.
+    * On simulated corpora the estimates match what an exact collapsed Gibbs
+      sampler gives. That needed the sampler fix below (#85): before it, the
+      magnitude of `eta` came out about 10% too large and the sum of `alpha`
+      3-8% too small.
 
 * **`optimize_alpha = TRUE` now means `estimate_alpha = 1`**, with a
     once-per-session deprecation warning, instead of being ignored. Before
@@ -46,6 +44,21 @@
     future release.
 
 ## Bug fixes
+
+* **The sampler now draws from the LDA posterior (#85).** warpLDA as
+    published is Monte-Carlo EM for a single best estimate, not a posterior
+    sampler, and tidylda's version inherited two consequences: its acceptance
+    ratios counted the token being resampled, and its proposals were drawn
+    independently from counts that had gone stale by the time they were used.
+    Both are fixed. The acceptance ratios now leave the token out, and each
+    word's and each document's proposals are drawn together as a Polya urn,
+    which is what makes them exact. Posterior averages and estimated priors
+    now agree with an exact collapsed Gibbs sampler on simulated corpora.
+    It costs nothing measurable: 0.91-1.07x the time per iteration.
+    **Results change**: a model fitted with the same seed is not the same
+    model as under 0.1.0. On the package's benchmark corpora the new
+    sampler's models score slightly better on both R-squared and topic
+    coherence than the old sampler's, and no worse than collapsed Gibbs.
 
 * **`refit()` with `prior_weight = NA` no longer drops the added topics'
     prior.** When the base model had a scalar or vector `eta`, `refit()`

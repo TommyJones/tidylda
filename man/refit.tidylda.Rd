@@ -148,11 +148,8 @@ Update an LDA model using warpLDA's Metropolis-Hastings sampler.
   choice. With \code{additional_k = 0} there is nothing to estimate, so
   \code{estimate_eta} has no effect and gives a warning.
 
-  The estimates carry the same approximation as in
-  \code{\link[tidylda]{tidylda}}: on simulated corpora the magnitude of
-  \code{eta} came out about 10\% too large and the sum of \code{alpha} about
-  3-8\% too small. See
-  \url{https://github.com/TommyJones/tidylda/issues/85}.
+  As in \code{\link[tidylda]{tidylda}}, the estimates come from a single
+  chain and carry its Monte Carlo noise.
 }
 \examples{
 \donttest{

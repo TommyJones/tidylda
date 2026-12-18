@@ -72,15 +72,49 @@ test_that("optimize_alpha = TRUE maps to estimate_alpha = 1, with a warning", {
   expect_error(fit_small(optimize_alpha = "yes"), "must be logical")
 })
 
-# ---- 2. Defaults reproduce main exactly --------------------------------------
+# ---- 2. Defaults reproduce the pinned engine exactly -------------------------
 
-test_that("defaults of 0 reproduce main at bdf8f70 bit for bit", {
+# The fixture first pinned main at bdf8f70; D26 (issue #85) changed the sampler
+# on purpose and it was regenerated. See fixtures/make-engine-reference.R.
+#
+# The fixture is made on one machine and checked on others, so the test
+# separates what must be exact from what only has to match to rounding:
+#   - counts (Cd, Cv) are the sampler's state. Any change to the chain changes
+#     them, so they are compared exactly.
+#   - beta, theta, alpha, eta and the log-likelihood are floating-point
+#     functions of the counts. R, BLAS and libm versions may move their last
+#     bits (CI saw exactly that: chains identical, doubles "equal but not
+#     identical"), so they get a 1e-10 relative tolerance.
+# Thread-count invariance is a same-machine property and stays exact: below,
+# and in test-warp-engine.R.
+test_that("defaults of 0 reproduce the D26 engine", {
   skip_on_cran()
   source(test_path("fixtures", "reference-cases.R"), local = TRUE)
-  ref <- readRDS(test_path("fixtures", "main-bdf8f70.rds"))
+  ref <- readRDS(test_path("fixtures", "engine-d26.rds"))
   new <- run_reference_cases()
+  expect_setequal(names(new), names(ref))
+
   for (nm in names(ref)) {
-    expect_identical(new[[nm]], ref[[nm]], label = nm)
+    expect_identical(names(new[[nm]]), names(ref[[nm]]), label = nm)
+
+    # exact: the chain
+    expect_identical(new[[nm]]$counts, ref[[nm]]$counts,
+                     label = paste0(nm, "$counts"))
+
+    # to rounding: everything computed from it
+    for (s in c("beta", "theta", "alpha", "eta")) {
+      expect_equal(new[[nm]][[s]], ref[[nm]][[s]], tolerance = 1e-10,
+                   label = paste0(nm, "$", s))
+    }
+    expect_equal(as.data.frame(new[[nm]]$log_likelihood),
+                 as.data.frame(ref[[nm]]$log_likelihood), tolerance = 1e-10,
+                 label = paste0(nm, "$log_likelihood"))
+  }
+
+  # Same machine, so exact: 4 threads must give what 1 thread gives (D12).
+  for (case in c("tidylda_noburn", "tidylda_burn", "refit")) {
+    expect_identical(new[[paste0(case, "_t4")]], new[[paste0(case, "_t1")]],
+                     label = paste0(case, " at 4 threads"))
   }
 })
 

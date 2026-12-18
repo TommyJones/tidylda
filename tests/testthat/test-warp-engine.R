@@ -249,9 +249,18 @@ test_that("theta reflects an asymmetric alpha", {
                alpha = c(50, 0.01, 0.01, 0.01), eta = 0.05,
                calc_likelihood = FALSE, verbose = FALSE)
 
-  # Topic 1 carries 5000x the prior mass of the others, so it must be the
-  # largest component of theta in every document.
-  expect_true(all(apply(m$theta, 1, which.max) == 1))
+  # The regression itself: alpha[k] is added to topic k's column, in every row.
+  # (This used to assert that topic 1 is the argmax in EVERY document. That is
+  # not a property of this posterior: with ~220-token documents, a few put
+  # more than 50 tokens in another topic. Both the pre-D26 and the exact
+  # sampler leave ~10 of 50 documents that way after 300 iterations, and
+  # seed 1 passed at 30 iterations only by luck. See issue #85.)
+  Cd <- unname(as.matrix(m$counts$Cd))
+  expected <- sweep(Cd, 2, c(50, 0.01, 0.01, 0.01), "+")
+  expected <- expected / rowSums(expected)
+  expect_equal(unname(as.matrix(m$theta)), expected, tolerance = 1e-8)
+
+  # And the prior shows: topic 1 carries 5000x the prior mass of the others.
   expect_gt(mean(m$theta[, 1]), 3 * max(colMeans(m$theta[, -1, drop = FALSE])))
 })
 

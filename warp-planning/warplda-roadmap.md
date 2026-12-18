@@ -76,19 +76,23 @@ repository root.
 
 | | |
 |---|---|
-| **Last updated** | 2026-12-16 |
+| **Last updated** | 2026-12-17 |
 | **Branch** | `minka` (from `main` at `bdf8f70`); the warpLDA project itself is merged and shipped |
 | **Base commit** | `bdf8f70` |
 | **Current phase** | Minka estimation of the priors, §6.9. Built and verified on `minka`; awaiting the maintainer's review before merging to `main` |
-| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement; then the eta update and $C^v$ rebuild parallelized by word; then D25, eta estimated as one multiplier on the supplied prior; then the estimation bias diagnosed (scratch-only diagnostics, MALLET control, exact-sampler test) |
+| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement; then the eta update and $C^v$ rebuild parallelized by word; then D25, eta estimated as one multiplier on the supplied prior; then the estimation bias diagnosed (scratch-only diagnostics, MALLET control, exact-sampler test); then (2026-12-17, issue #85) its root cause isolated and a near-free exact fix prototyped, scratch only, see §6.9 |
 | **In flight** | Nothing. |
 
-**Next action:** maintainer review of `minka`, then merge to `main`. The
-estimation bias (eta's magnitude about +10%, alpha_0 about -8%) is diagnosed in
-§6.9 (2026-12-16): it is warpLDA's approximate MH sampler, not the estimators.
-An exact scratch sampler and MALLET both remove it; the exact sampler costs
-1.7-2.8x per iteration on one thread, plus lock-free parallelism. Whether to
-offer exactness is an open, undecided design question for the maintainer.
+**Next action:** maintainer decision on issue #85's fix (§6.9, "Root cause,
+2026-12-17"). The bias has two separable causes, both fixable without giving up
+cache locality or lock-free parallelism: the missing self-exclusion "-1" in the
+acceptance ratios (drives alpha), and proposals drawn iid from counts that later
+go stale (drives eta), fixed by drawing each word's (and document's) proposals
+as a Polya urn. Prototyped in a scratch build outside the repo
+(`/home/tommy/warplda-exactness`); nothing on this branch changes yet. If
+adopted it becomes a decision-log entry, regenerates the bit-identity fixtures,
+and re-runs the §6.1 gate and the recovery study. Then maintainer review of
+`minka` and merge to `main`.
 
 **Earlier status (warpLDA project, 2026-08-23).** All scheduled phases done;
 release prep for 0.1.0 followed. Phase 7 closed as measured-and-declined; Phase
@@ -1491,7 +1495,58 @@ Metropolis-within-Gibbs, one thread.
 - **Options, not decided:** an exact mode, an exact phase around the updates,
   or documenting the approximation. Choosing one would be a new decision-log
   entry. Small open residual: matrix $\boldsymbol\eta$ +2.9% under the exact
-  sampler.
+  sampler. *Superseded by the root-cause entry below.*
+
+*Root cause, 2026-12-17 (issue #85).* Scratch builds, scripts and full tables
+are in `/home/tommy/warplda-exactness` (README there), outside the repo.
+
+- **The paper does not claim exact posterior sampling.** WarpLDA (VLDB 2016,
+  §4.2) is Monte-Carlo EM for a MAP estimate of $(\Theta, \Phi)$; its E-step
+  target, Eq. (5), uses counts that include the token, from substituting
+  alpha' - 1 and beta' - 1. Its guarantees are MCEM convergence to a MAP
+  solution and MH convergence to Eq. (5) with counts fixed and M -> infinity.
+  §3's "provable MH guarantees" overstates it.
+- **The original code does not match our reference.** `thu-ml/warplda`
+  (`src/warplda.cpp`) subtracts the token in both phases (`cxk(oldk)+alpha-1`,
+  `ck[oldk]+beta_bar-1`, `-(newk==originalk)`); text2vec's `LDA.hpp`, the
+  design notes, and so tidylda use the paper's Eq. (7) without it.
+- **The issue's mechanism needed one correction.** A proposal drawn while the
+  token sits at its current topic is fine with inclusive counts: the reverse
+  move's proposal comes from the post-move state, so the proposed view's factor
+  cancels exactly. Only the non-cancelling factors ($C^d_{dk}$, $C^v_{kv}$ and
+  $C_k$ for the current topic) need the "-1", all cache-resident.
+- **Decomposition** (variants by environment switch; toy corpora against exact
+  enumeration, then truth-start drift and estimation recovery at realistic
+  scale). The "-1" alone takes alpha_0 from -4.4% to -0.6% (truth start, flat)
+  but leaves eta about +2.2%; a fresh word-proposal removes that; stale
+  doc-proposals and stale $C_k$ are not measurable at realistic scale.
+- **The fix: Polya-urn proposals.** Augment $p(\mathbf z)$ with
+  $g_{kv} \mid \mathbf z \sim \text{Gamma}(C^v_{kv} + \eta_{kv})$. The
+  $\Gamma(C^v_{kv}+\eta_{kv})$ terms cancel, so an independence proposal
+  proportional to $g_{\cdot v}$ is accepted with exactly the shipped pi_w with
+  the "-1". Drawn right after word v's block, $g_{\cdot v}$ is an exact
+  conditional draw, not a stale one. The doc pass reads only the proposals, and
+  given the counts they are Dirichlet-multinomial: a Polya urn that draws from
+  the existing alias table with weight (n_v + eta_bar_v), else copies an earlier
+  proposal of the same word. No gammas, no new memory traffic. Documents work
+  the same way with $\text{Gamma}(C^d_{dk} + \alpha_k)$.
+- **Result.** "-1" plus both urns leaves within-pass $C_k$ staleness as the only
+  approximation. With $C_k$ current it matches exact enumeration at `mh_steps`
+  1 and 2. At realistic scale it is indistinguishable from the exact sampler:
+  truth start -0.4/-0.3 (eta) and +0.2/-0.1 (alpha_0) against the exact
+  sampler's -0.5/-0.4 and +0.1/-0.1 (shipped +3.0/+3.5 and -2.3/-4.4); with
+  estimation on +3.0/+1.6 and -0.2/+0.1 (exact +2.7/+0.7 and +0.2/-0.1; shipped
+  +8.2/+10.1 and -3.1/-7.6). Identical at 1 and 4 threads. Cost per iteration against
+  shipped, unoptimized scratch: "-1" free; plus the word urn 1.0-1.15x, which is
+  already indistinguishable from exact at realistic scale; plus the doc urn
+  1.3-1.45x (exact sampler 2.4-5.2x, one thread).
+- **A trap.** Instantiating $\phi = g / G$ in the doc pass (acceptance with
+  G_k / G_k') is exact under Gibbs but biased under MH, because the kernel then
+  depends on $G$ and $G \mid \mathbf z$ carries $C_k$ (van Dyk and Jiao 2015,
+  MH within partially collapsed Gibbs). Confirmed by a one-step invariance test.
+- **Open.** `mh_steps > 1` needs thu-ml's `-(k == original)` on the snapshot
+  $C_k$ (untested). The residual matrix-eta +2-3% appears under the exact
+  sampler too: the estimation schedule, not the sampler.
 
 **`refit()` new topics do not collapse.** Over 20 seeds with `additional_k = 2`
 and `estimate_alpha = 1`, the smallest new-topic $\alpha$ was 0.089 and the new

@@ -1366,6 +1366,16 @@ refreshed after an update, or `log_joint` would silently score the old priors.
   generated from an installed build of bdf8f70 before any change, is reproduced
   with `identical()` (`tests/testthat/fixtures/`). So every earlier gate still
   covers the default path.
+  *Amended 2026-12-18 (D26).* The fixture is now `engine-d26.rds`. The test
+  compares the counts exactly and beta, theta, alpha, eta and the
+  log-likelihood to a relative 1e-10: on CI the chains matched but those
+  doubles differed in their last bits, and the CI-built binary reproduces the
+  fixture exactly here, so the drift is in the R-side environment, not the
+  sampler. The 1-versus-4-thread comparison inside the test, and the
+  thread-invariance tests in `test-warp-engine.R`, stay exact. Separately,
+  no build here reproduces the old `main-bdf8f70.rds` any more, `bdf8f70`
+  included, and #86's CI failed on it; the cause was not pursued once the
+  fixture was replaced.
 - **The estimators match an independent R implementation** written directly
   from the digamma formulas (`helper-simulate-lda.R`) to about 1e-15 on
   identical counts, through a test-only shim `minka_estimators_cpp()`: the

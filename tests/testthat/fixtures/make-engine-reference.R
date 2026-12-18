@@ -5,8 +5,9 @@
 #   Rscript tests/testthat/fixtures/make-engine-reference.R <lib> <out.rds>
 #
 # The fixture pins what the defaults estimate_alpha = 0, estimate_eta = 0 must
-# reproduce bit for bit: turning estimation off must leave the sampler exactly
-# as it is.
+# reproduce: turning estimation off must leave the sampler exactly as it is.
+# The test compares the counts exactly and the doubles computed from them to a
+# relative 1e-10, since R, BLAS and libm versions can move their last bits.
 #
 # HISTORY. It first pinned main at bdf8f70, before Minka estimation was added,
 # which proved that adding estimation changed nothing by default. D26 (issue

@@ -19,6 +19,8 @@ tidylda(
   verbose = TRUE,
   likelihood_every = 10,
   mh_steps = 1,
+  estimate_alpha = 0,
+  estimate_eta = 0,
   ...
 )
 }
@@ -45,9 +47,9 @@ for topics over documents.}
 or numeric matrix with \code{k} rows and \code{ncol(data)} columns.
 This is the prior for words over topics.}
 
-\item{optimize_alpha}{Deprecated as of version 0.1.0 and ignored. Accepted
-so that existing calls keep working; passing \code{TRUE} warns once
-per session. See 'details' below.}
+\item{optimize_alpha}{Deprecated. \code{TRUE} is now mapped to
+\code{estimate_alpha = 1}, with a once-per-session warning. Use
+\code{estimate_alpha} instead. See 'details' below.}
 
 \item{calc_likelihood}{Logical. Do you want to calculate the log likelihood every iteration?
 Useful for assessing convergence. Defaults to \code{TRUE}.}
@@ -68,6 +70,17 @@ See 'details' below.}
 
 \item{mh_steps}{Integer. Metropolis-Hastings proposals per token per pass.
 Defaults to 1. See 'details' below.}
+
+\item{estimate_alpha}{Non-negative whole number. \code{0}, the default,
+keeps \code{alpha} fixed. A positive value \code{t} re-estimates
+\code{alpha} as a full asymmetric vector by Minka's fixed-point
+iteration every \code{t} iterations. See 'details' below.}
+
+\item{estimate_eta}{Non-negative whole number. \code{0}, the default, keeps
+\code{eta} fixed. A positive value \code{t} re-estimates the
+overall magnitude of \code{eta} every \code{t} iterations: the
+whole prior is multiplied by one estimated number, so its shape and
+the relative strength of its rows are kept. See 'details' below.}
 
 \item{...}{Additional arguments, currently unused}
 }
@@ -102,10 +115,53 @@ Fitting uses **warpLDA** (Chen et al.,
   only. Ideally, you'd burn in every iteration before convergence, then average
   over the chain after its converged (and thus every observation is independent).
 
-  \code{optimize_alpha} is deprecated as of version 0.1.0 and is ignored. It
-  rescaled \code{alpha} by topic size each iteration, standing in for
-  fixed-point estimation that was never written. \code{alpha} is now fixed
-  for the whole run. The argument will be removed in a future release.
+  \strong{Estimating the priors.} \code{estimate_alpha} and
+  \code{estimate_eta} turn on maximum-likelihood estimation of the priors
+  following Minka, as implemented in MALLET. With \code{estimate_alpha = t}, \code{alpha} is
+  re-estimated at iterations \code{t}, \code{2t}, \code{3t}, ... as a full
+  asymmetric vector, so a scalar \code{alpha} comes back as a
+  \code{k}-length vector. Each entry is kept at or above \code{1e-6},
+  because zero cannot recover under the update.
+
+  \code{estimate_eta} estimates only the \emph{magnitude} of \code{eta}.
+  Estimating every entry would mean estimating \code{ncol(data)} parameters
+  per topic from a single draw each. Instead the \code{eta} you supplied is
+  multiplied by \emph{one} estimated number, the same for every topic. A
+  scalar or vector \code{eta} stays a scalar or vector.
+
+  \strong{A matrix \code{eta}, such as expert-seeded topics, keeps its
+  structure.} Each row keeps its shape across words, and the rows keep their
+  totals relative to one another: a topic you gave four times the prior
+  weight of another still has four times the weight after estimation. Only
+  the overall scale of the matrix is learned from the data. To let the data
+  set each topic's strength separately, this is not the tool.
+
+  The multiplier solves the same equation as Minka's fixed point, by a
+  safeguarded Newton iteration, which converges in far fewer steps. If the
+  word counts are no more spread out than sampling from the prior's shape
+  would produce, the data put no upper limit on the magnitude; it then stops
+  at 10,000 times the topics' token count, with a warning.
+
+  Updates stop at \code{burnin} when \code{burnin > -1}, so the averaged
+  posterior is computed under a single, fixed set of priors. A value of
+  \code{t} larger than \code{iterations} (or than \code{burnin}, when it is
+  set) means no update would ever run, and gives a warning. The values at
+  each update are returned in \code{hyperparameter_trace} for checking
+  convergence.
+
+  The estimates come from a single chain, so they carry its Monte Carlo
+  noise. On simulated corpora they agree with the same estimators run on an
+  exact collapsed Gibbs sampler. (Before the sampler was corrected, the
+  magnitude of \code{eta} came out about 10\% too large and the sum of
+  \code{alpha} 3-8\% too small; see
+  \url{https://github.com/TommyJones/tidylda/issues/85}.)
+
+  \code{optimize_alpha} is deprecated. Before version 0.1.0 it rescaled
+  \code{alpha} by topic size every iteration while holding its sum fixed. It
+  was ignored in 0.1.0, and is now mapped to \code{estimate_alpha = 1}, which
+  estimates both the shape and the sum of \code{alpha} every iteration. If
+  you set both, \code{estimate_alpha} is used. The argument will be removed
+  in a future release.
 
   \strong{Two log likelihood columns, and they answer different questions.}
   When \code{calc_likelihood = TRUE}, the \code{log_likelihood} slot has a

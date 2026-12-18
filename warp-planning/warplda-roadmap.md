@@ -76,20 +76,22 @@ repository root.
 
 | | |
 |---|---|
-| **Last updated** | 2026-08-23 |
-| **Branch** | `warp` |
-| **Base commit** | `5abaa96` (Phase 0 fixes, merged from `main`) |
-| **Current phase** | None. All scheduled phases are done. |
-| **Last completed** | **Phase 7: the $O(N)$ word proposal.** Built, measured at 3-4x slower, reverted. §6.7. |
+| **Last updated** | 2026-12-18 |
+| **Branch** | `issue-85`, stacked on `minka` (from `main` at `bdf8f70`), which is PR #86; the warpLDA project itself is merged and shipped |
+| **Base commit** | `bdf8f70` |
+| **Current phase** | Minka estimation of the priors, §6.9, and the sampler correction it exposed (D26, issue #85). Both built and verified; #86 waits for the D26 branch (maintainer, 2026-12-18) |
+| **Last completed** | §6.9: implementation, tests, gate 8/8 PASS unpaired and paired, recovery study, overhead; then D24 (Newton for the eta magnitude), with the gate and recovery re-run and a 100k-vocabulary measurement; then the eta update and $C^v$ rebuild parallelized by word; then D25, eta estimated as one multiplier on the supplied prior; then the estimation bias diagnosed (scratch-only diagnostics, MALLET control, exact-sampler test); then (2026-12-17, issue #85) its root cause isolated and a near-free exact fix prototyped; then (2026-12-18) D26 built on `issue-85`: exact on toy enumeration with live $C_k$, recovery matching an exact sampler, gate 8/8 against Gibbs, paired 8/8 against (and better than) the pre-D26 engine, estimation gate 8/8, see §6.9 |
 | **In flight** | Nothing. |
 
-**Next action:** release prep for 0.1.0. All scheduled phases are done, and
-Phase 7 closed as measured-and-declined without touching `src/`.
+**Next action:** maintainer review of `issue-85` (commits `e2f4f00`,
+`5acd597` and the docs commit after them; not pushed). Then push it, open a PR
+into `minka`, post the drafted comment on #85, and merge `minka` (#86) to
+`main` once `issue-85` is in. Owed for the paper, not for the merge: design notes,
+"Exactness of the Corrected Sampler", "Open before publication".
 
-Release prep: `cran-comments.md`, a reverse-dependency check, and
-submission. **Phase 7** (the $O(N)$ word proposal, §6.7) and **Phase 8** (memory
-surgery, §6.8) are both unscheduled; Phase 7 is the cheaper of the two and should
-land first.
+**Earlier status (warpLDA project, 2026-08-23).** All scheduled phases done;
+release prep for 0.1.0 followed. Phase 7 closed as measured-and-declined; Phase
+8 is unscheduled.
 
 **Where things stand.** `tidylda()`, `refit()` and `predict()` all call
 `fit_lda_warp()`, which initializes, samples and threads. The engine is
@@ -139,8 +141,10 @@ is a large win before parallelism enters the picture at all.
 **The non-negotiable.** Statistical parity with the current sampler must be
 demonstrated before any of this merges. A previous parallel implementation was
 abandoned precisely because it produced objectively worse topic models. That
-attempt used a different, hackier approach lacking warpLDA's provable MH
-guarantees, so this is not a repeat — but "it compiles and the likelihood curve
+attempt used a different, hackier approach, so this is not a repeat. (This
+paragraph once credited warpLDA with "provable MH guarantees". The paper
+promises only Monte-Carlo EM convergence to a MAP estimate; the engine has
+targeted the collapsed posterior only since D26.) — but "it compiles and the likelihood curve
 looks right" is not evidence of correctness, and the benchmarking harness exists
 to make that concrete.
 
@@ -159,12 +163,12 @@ Settled. See §1 rule 3 before changing any of these.
 | # | Decision | Rationale | Notes § |
 |---|---|---|---|
 | D1 | Work on branch `warp`, not a fork | Simpler; same repo | — |
-| D2 | Port from text2vec `src/mcemlda/` (MIT licensed) as reference | Compact, faithful warpLDA; confirms the derivation line by line. Where it and the design notes disagree, **the derivation wins** — it is the reference for structure, not for correctness | §1 |
+| D2 | Port from text2vec `src/mcemlda/` (MIT licensed) as reference | Compact, faithful warpLDA; confirms the derivation line by line. Where it and the design notes disagree, **the derivation wins** — it is the reference for structure, not for correctness. **Amended by D26:** the reference and the derivation agreed, and both were wrong for posterior sampling: they follow the paper's MCEM E-step. thu-ml's code was the better guide on the ratios | §1 |
 | D3 | Store $\boldsymbol\eta$ **dense**, no sparse representation | $\hat\beta^{(t-1)}$ is dense at $t=1$, so tLDA has no sparsity to exploit at any $t$ | §5.2 |
 | D4 | Store $\boldsymbol\eta$ **column-major ($V \times K$)** | The word pass needs $\boldsymbol\eta_{\cdot v}$ contiguous beside $C^v_{\cdot v}$; this is the transpose of tidylda's current $K \times V$ | §3.4 |
 | D5 | $\boldsymbol\eta$ as `float`, promoted to `double` for computation | Halves the largest allocation; keeps precision drift out of MH accept decisions | §5.4 |
 | D6 | $C_k$ stays integer; $\bar\eta_k$ stays `double` | $C_k$ can exceed $2^{24}$ where `float` loses integer exactness | §5.4 |
-| D7 | **Drop `optimize_alpha`** | A placeholder for unimplemented fixed-point estimation; carrying it forward adds real complexity for a hack. Consequence: $\boldsymbol\alpha$ is fixed, so its alias table is built once | §6.5 |
+| D7 | **Drop `optimize_alpha`** | A placeholder for unimplemented fixed-point estimation; carrying it forward adds real complexity for a hack. Consequence: $\boldsymbol\alpha$ is fixed, so its alias table is built once. **Amended 2026-12-16 (branch `minka`):** the fixed-point estimation it stood in for now exists (D21-D23). $\boldsymbol\alpha$ is fixed *between hyperparameter updates*, and the alias table is rebuilt only on iterations where $\boldsymbol\alpha$ is re-estimated -- with the defaults (`estimate_alpha = 0`) that is never, so the original consequence still holds for every default fit. `optimize_alpha = TRUE` now maps to `estimate_alpha = 1` with a deprecation warning rather than being ignored | §6.5, §6.9 |
 | D8 | Keep informed $\hat\beta\cdot\hat\theta$ initialization; discard warpLDA's uniform start | Required for seeded and tLDA models; uniform init also expected to slow convergence | §6.2 |
 | D9 | `freeze_topics` (prediction): keep the algorithmic specializations — alias tables built once, $\boldsymbol\eta$/$C^v$/$C_k$ unused — but select them with a **runtime flag inside one kernel**, not a separate kernel | With topics frozen $q_w \propto \hat\beta_{kv}$ is fixed for the whole run, so per-word alias tables are built once instead of per word per iteration; that is where the speed comes from and it is what the flag guards. **Revised 2026-08-22.** The original said "separate specialization, not a branch in the hot loop". Measured at R's actual flags (`-O2`, where `-funswitch-loops` is *off*, so the compiler will not hoist it for you), 36M accept evaluations, min-of-9 interleaved: runtime flag 313.1/356.2 ms (training/frozen), `template<bool>` 313.5/354.3 ms, manual unswitch 314.0/373.3 ms. The branch is free — the loop is two FP divides plus scattered loads per evaluation, and a loop-invariant branch predicts perfectly against that. A second kernel would instead duplicate ~80 lines of MH bookkeeping to change four expressions, which is the code most likely to drift under later patches. Built in **Phase 3** | §6.3 |
 | D10 | Burnin: accumulate `Cd_sum` during the doc pass, `Cv_sum` during the word pass | Each pass rebuilds its own matrix from `old_z`, so each is current in its own pass. No reconciliation sweep needed. Valid because these estimate *marginal* expectations, and totals stay exact. **Both matrices must be maintained through their pass's accept step, not merely rebuilt at the start of it** — a rebuilt-only matrix stops matching `old_z` at the first acceptance, and accumulating that biases the posterior mean | §6.4 |
@@ -175,9 +179,15 @@ Settled. See §1 rule 3 before changing any of these.
 | D15 | Accept the $O(VK)$ word-proposal construction for now | The $O(N)$ alternative needs $V$ precomputed alias tables over $\boldsymbol\eta$ columns, costing ~2x $\boldsymbol\eta$ in permanent memory. **The code must carry a comment recording this alternative** — it is wanted downstream | §4.2 |
 | D16 | The new engine subsumes **both** `create_lexicon()` and `fit_lda_c()`. **Done in Phase 4** | Building the CSR/CSC token structure *is* what `create_lexicon` does; fusing them eliminates the R/C++ round trip and the 16-bytes-per-token marshalling. `create_lexicon()` is now uncalled by the package and survives only as a reference for one test; it goes with `fit_lda_c()` in Phase 6 | §11 |
 | D17 | Export $C^d$ and $C^v$ in the engine's own orientation — $C^d$ as $D \times K$, $C^v$ as $V \times K$ — with **no transpose on output**. Rewrite the R consumers to match. **Orientation done in Phase 6; the sparse half landed during release prep, for $C^v$ only** — measurement showed $C^d$ should stay dense. See the invariant in §5 | Supersedes an earlier plan to transpose $C^v$ to topic-major on every fit. Sparse storage shrinks the largest part of the returned object, and keeping the engine's orientation avoids transposing a $V \times K$ matrix on every run. Deferred because it touches the R surface rather than the sampler, and doing it early would churn code the engine work has not stabilised yet. Caveats and the consumer list are in §6.7 | §6.7 |
-| D18 | MH steps configurable, default 1 | Default reproduces the reference exactly and costs nothing; the parameter is what allows experimentation with mixing under tLDA's sharper priors. Costs `mh_steps x 2` bytes per token above the default. Built in **Phase 2** | §11.1 |
+| D18 | MH steps configurable, default 1 | Default reproduces the reference exactly (*until D26, which departs from the reference on purpose*) and costs nothing; the parameter is what allows experimentation with mixing under tLDA's sharper priors. Costs `mh_steps x 2` bytes per token above the default. Built in **Phase 2** | §11.1 |
 | D19 | Alias table over $\boldsymbol\alpha$ in the doc-proposal draw — **binding**, Phase 2 | The reference's uniform-draw branch is only proportional to $\alpha_k$ when $\boldsymbol\alpha$ is symmetric; tidylda permits a vector. Omitting it yields code that runs fine and samples from the wrong prior. Costs one $O(K)$ setup, since D7 makes $\boldsymbol\alpha$ fixed | §3.5 |
 | D20 | Scalar fast path for $\boldsymbol\eta$ — **done in Phase 6** | A memory win in the common non-transfer case, but an optimization rather than a correctness requirement. *Corrected 2026-08-23: this row previously said Phase 4, contradicting the §6 table. Phase 6 is right — a scalar path computes with a `double` $\eta$ where the matrix path uses the `float`-rounded value (D5), so it moves results and cannot ride along with a refactor whose whole value is being verifiable without a benchmark run.* In the event it was verified by diff after all: `Eta`'s scalar constructor rounds through `float` and *accumulates* $\bar\eta$ over $V$ additions rather than multiplying, which reproduces the matrix path bit for bit | §5.5 |
+| D21 | Minka updates run at the **doc -> word boundary**, and repair two things there | Update at 1-based iterations $t, 2t, \ldots$ when `estimate_alpha`/`estimate_eta` $= t > 0$. At that boundary $C^d$ and $C_k$ are exact (D10) but $C^v$ is stale, so $C^v$ is rebuilt from `old_z` before $\boldsymbol\eta$ is estimated (one O(N) sweep, update iterations only). Every token there holds a pending doc-proposal drawn from $q_d \propto C^d + \boldsymbol\alpha_{\text{old}}$, and $\pi_d$'s cancellation assumes the *current* $\boldsymbol\alpha$, so after an $\boldsymbol\alpha$ update the pending proposals are **redrawn** on a new RNG stream, `Pass::hyper`. Without the redraw one MH round targets the wrong distribution. Changing $\boldsymbol\eta$ there needs no repair: $q_d$ does not involve it. **Amended by D26:** the redraw is from the doc urn, i.e. a fresh $\theta \mid \mathbf z$ under the new $\boldsymbol\alpha$. All reductions sum in a fixed index order, so results stay thread-count invariant (D12) | §6.9 |
+| D22 | Hyperparameter updates **stop at `burnin`** when `burnin > -1` | The post-burnin average must come from one fixed $(\boldsymbol\alpha, \boldsymbol\eta)$; updating through the window would average counts drawn under different priors. Decided by the maintainer 2026-12-16. A rate larger than `burnin` (or `iterations`) warns that no update will run | §6.9 |
+| D23 | `refit()` scope: **$\boldsymbol\alpha$ for all topics, $\boldsymbol\eta$ magnitude for added topics only** | $\boldsymbol\alpha$: a new corpus can have a different average topic distribution, so transferred and new topics alike are estimated from the first update, with **no protection window** for new ones -- they start with tokens from the informed initialization, so the "$n_{dk} = 0$ collapses at once" premise does not hold. $\boldsymbol\eta$: a transferred topic's magnitude encodes `prior_weight`; estimating it would override that choice, so it is never estimated, under any `prior_weight`, including NA. One pooled magnitude across the `additional_k` topics, starting from `additional_eta_sum`. With no added topics `estimate_eta` warns that it has no effect. Decided by the maintainer 2026-12-16 | §6.9 |
+| D24 | $\boldsymbol\eta$'s magnitude is solved by **safeguarded Newton in $\log s$**, not Minka's fixed point | Same stationarity equation, $A(s) = B(s)$, so the same estimate. Measured: the fixed point needed 11-17 inner iterations per update in `tidylda()` and hit the 20-iteration cap on *every* update in `refit()`, so `refit()`'s estimate lagged; Newton takes 3-4 from a warm start, to about 1e-14. The second derivative comes from the same reciprocal sums ($\sum 1/(a+i)^2$), so an iteration costs about 1.5x a fixed-point one. Safeguards: a sign bracket with bisection inside it; before the root is bracketed, factor-of-10 steps toward it where Newton is invalid and step doubling where Newton's steps stop shrinking (an unbounded maximum). $s$ is bounded above by $10^4 \times$ the estimated topics' tokens; stopping there warns (the data set no upper limit). With a partial topic mask (`refit()`) the relevant nonzeros are gathered once per update instead of rescanning $C^v$ each iteration. $\boldsymbol\alpha$ keeps MALLET's fixed point: it costs about 0.1 ms. Decided with the maintainer 2026-12-16 | §6.9 |
+| D25 | The eta estimate is **one multiplier on the supplied $\boldsymbol\eta$**, so a matrix prior keeps its rows' relative totals | Before: one pooled precision $s$ with $\boldsymbol\eta_k = s\,\mathbf m_k$, which kept each row's shape but ended every row at the same total. For expert-seeded topics a row's total *is* the expert's confidence in that topic, so equalizing them discarded the prior's meaning. Now $\boldsymbol\eta_k = s\,\rho_k\,\mathbf m_k$ with $\rho_k$ the row's original total over the mean total, fixed: still one parameter, and the update scales the whole matrix. When the estimated rows share a total -- scalar or vector $\boldsymbol\eta$, `refit()`'s added topics -- $\rho$ is all ones and the computation is bit-for-bit the previous one (verified against the prior build). Raised by the maintainer 2026-12-16 | §6.9 |
+| D26 | **The sampler targets the collapsed posterior**: acceptance ratios exclude the token itself (the "-1"), and each word's and each document's proposals are drawn as a **Polya urn** instead of iid. Branch `issue-85`, stacked on `minka`; #86 waits for it (maintainer, 2026-12-18) | Issue #85: with Minka estimation, $\boldsymbol\eta$'s magnitude came out about +10% and $\alpha_0$ -3 to -8% against the oracle. The warpLDA paper promises only MCEM convergence to a MAP estimate (its Eq. 7 is the E-step under priors +1), so D2's reference inherited a target that is not the posterior; thu-ml's own code subtracts the token. The urn is the proposals' law once a fixed auxiliary -- $\theta_d$ on the doc side, a word-local $\psi_v \sim \text{Dir}(C^v_{\cdot v}+\boldsymbol\eta_{\cdot v})$ on the word side -- is integrated out; with it every cancellation in design notes §3 holds exactly. Proof: design notes, "Exactness of the Corrected Sampler". With $C_k$ kept live the engine matches exact enumeration at `mh_steps` 1 and 2; in production the $C_k$ snapshot (D12) is the only approximation, AD-LDA's, and is invisible at realistic scale. With `mh_steps > 1` the "-1" on the snapshot $C_k$ follows the token's original topic. Cost: 0.91-1.07x per iteration against `minka`, at 1 and 8 threads, K = 8 to 200 (§6.9). Neither change adds memory traffic outside the block: the doc urn copies from the document's own contiguous proposal slots, the word urn from a per-chunk buffer bounded by the proposal array. Supersedes the "-1"-free formulas of design notes §3 and the bdf8f70 bit-identity fixture, regenerated as `engine-d26.rds` | §6.9 |
 
 ---
 
@@ -1320,6 +1330,384 @@ its own verification.
 path) both point this direction and landed in Phase 6. Phase 7 (§6.7) should also
 go first: it is independent, cheaper, and under a matrix prior the two pull in
 opposite directions on memory.
+
+---
+
+### 6.9 Minka fixed-point estimation of the priors (branch `minka`)
+
+**Built on branch `minka` from `main` at bdf8f70; not yet merged.** `tidylda()`
+and `refit()` gain `estimate_alpha` and `estimate_eta` (default 0, off). A
+positive whole number $t$ re-estimates at 1-based iterations $t, 2t, \ldots$,
+stopping at `burnin` (D22). Decisions: D7 (amended), D21-D25.
+
+**What is estimated.** $\boldsymbol\alpha$ as a full asymmetric vector, by
+MALLET's histogram form of Minka's update -- per-topic histograms of $n_{dk}$ and
+one of $N_d$, with $\psi(n + a) - \psi(a) = \sum_{i<n} 1/(a+i)$ accumulated
+cumulatively, so an inner iteration costs $O(K \max N_d)$ and not $O(DK)$.
+$\boldsymbol\eta$ only in magnitude: the supplied $\boldsymbol\eta$ is scaled by
+one estimated multiplier, so each row keeps its shape and the rows keep their
+relative totals (D25; Minka's fixed-mean likelihood, topics as the draws),
+solved by safeguarded Newton (D24). Inner loop: relative change below
+1e-6 or 20 iterations. $\alpha_k$ is floored at
+1e-6, because zero is absorbing under the update. Code: `src/warp_hyper.h`; the
+update block in `fit_lda_warp()` sits between the two passes.
+
+**Where, and what it repairs (D21).** At the doc -> word boundary $C^d$ and $C_k$
+are exact and $C^v$ is stale, so $C^v$ is rebuilt before $\boldsymbol\eta$ is
+estimated. The pending doc-proposals were drawn under the old $\boldsymbol\alpha$,
+so after an $\boldsymbol\alpha$ update they are redrawn on `Pass::hyper`. Also
+easy to miss: the likelihood block caches `lg_alpha` and `lg_eta`, and both are
+refreshed after an update, or `log_joint` would silently score the old priors.
+
+**Verification.**
+
+- **Defaults are bit-identical to `main`.** A fixture of six fits (`tidylda()`
+  with and without burn-in, `refit()` with added topics, at 1 and 4 threads),
+  generated from an installed build of bdf8f70 before any change, is reproduced
+  with `identical()` (`tests/testthat/fixtures/`). So every earlier gate still
+  covers the default path.
+  *Amended 2026-12-18 (D26).* The fixture is now `engine-d26.rds`. The test
+  compares the counts exactly and beta, theta, alpha, eta and the
+  log-likelihood to a relative 1e-10: on CI the chains matched but those
+  doubles differed in their last bits, and the CI-built binary reproduces the
+  fixture exactly here, so the drift is in the R-side environment, not the
+  sampler. The 1-versus-4-thread comparison inside the test, and the
+  thread-invariance tests in `test-warp-engine.R`, stay exact. Separately,
+  no build here reproduces the old `main-bdf8f70.rds` any more, `bdf8f70`
+  included, and #86's CI failed on it; the cause was not pursued once the
+  fixture was replaced.
+- **The estimators match an independent R implementation** written directly
+  from the digamma formulas (`helper-simulate-lda.R`) to about 1e-15 on
+  identical counts, through a test-only shim `minka_estimators_cpp()`: the
+  histogram path, the matrix path, and a partial topic mask.
+- **Thread-count invariant** with estimation on: identical at 1 and 4 threads.
+
+**Gate: 8/8 PASS, unpaired and paired.** (Re-run after D24 with Newton; the
+table is that run.) Estimation every 10 iterations against
+the fixed default priors, both arms on the current build and the same seeds
+(100 per cell, 1200/300), so the pairing is structural. `minka-compare.R
+run-warp-fixed.rds run-warp-minka.rds`:
+
+| Corpus | $K$ | metric | fixed | Minka | diff | margin | sd ratio |
+|---|---|---|---|---|---|---|---|
+| medium | 10 | $R^2$ | 0.1010 | 0.1020 | +0.0010 | 0.0051 | 0.90 |
+| medium | 10 | coherence | 0.1118 | 0.1154 | +0.0036 | 0.0056 | 1.05 |
+| medium | 50 | $R^2$ | 0.2066 | 0.2030 | -0.0035 | 0.0103 | 1.25 |
+| medium | 50 | coherence | 0.1290 | 0.1262 | -0.0028 | 0.0064 | 1.09 |
+| small | 10 | $R^2$ | 0.2237 | 0.2351 | +0.0115 | 0.0112 | 1.09 |
+| small | 10 | coherence | 0.1201 | 0.1230 | +0.0029 | 0.0060 | 1.00 |
+| small | 50 | $R^2$ | 0.5029 | 0.5044 | +0.0015 | 0.0251 | 1.18 |
+| small | 50 | coherence | 0.1609 | 0.1627 | +0.0018 | 0.0080 | 0.95 |
+
+Every non-inferiority p-value is below 2e-5. The one `check` flag (small/$K{=}10$
+$R^2$) is an *improvement* past the margin, consistent with asymmetric
+$\boldsymbol\alpha$ helping (Wallach et al. 2009), not with a sampler that
+stopped sampling: the paired spread is ordinary. The fixed-point run before D24
+gave the same verdicts, with the same flag plus small/$K{=}10$ coherence.
+Priors settled on, mean over seeds, within 1% of the fixed-point run:
+$\alpha_0$ 1.6 (fixed 1.0) at $K{=}10$ and 3.9-4.9 (fixed 5.0) at $K{=}50$;
+$\boldsymbol\eta$'s magnitude 453 / 111 (medium, fixed 222) and 118 / 27
+(small, fixed 34) at $K = 10 / 50$. **Wall clock from these runs is not
+comparable:** the fixed arm ran alongside the recovery study and its fits took
+about 5x longer. Timed alone, one small/$K{=}10$ fit takes 0.37 s fixed and 0.40
+s with both priors estimated every 10 iterations.
+
+**Recovery** (`minka-recovery.R`, 20 seeds per shape, $K{=}8$, $V{=}1000$,
+$D{=}2000$, 1200/900, estimation every 5; re-run after D24, essentially
+unchanged, so the bias below is not the solver's; re-run again after D25, the
+table's numbers: the matrix column moved within its noise, because the
+simulated rows' totals differ slightly and now keep those differences, and the
+flat column and the `refit()` check below did not move at all). Truth: $\boldsymbol\alpha$ from 0.05
+to 0.8 ($\alpha_0 = 3.4$); $\boldsymbol\eta$ magnitude 200 on a per-topic
+power-law shape, or 100 flat. The **oracle** is the same estimator on the
+simulation's *true* counts. Percent error, mean (sd):
+
+| | matrix shape | flat shape |
+|---|---|---|
+| $\alpha_0$, fit | -3.0 (1.8) | -7.9 (2.1) |
+| $\alpha_0$, oracle | -0.2 (1.5) | +0.0 (1.5) |
+| $\alpha_k$, fit, median abs | 3.8 (1.6) | 9.8 (2.5) |
+| $\alpha_k$, fit, max abs excluding smallest topic | 6.3 (2.1) | 22.8 (17.8) |
+| $s$, fit | +16.4 (4.0) | +12.7 (3.3) |
+| $s$, oracle | +7.6 (2.3) | +1.6 (1.6) |
+| $s$, fit against oracle | +8.2 (2.5) | +10.9 (2.8) |
+
+The smallest topic ($\alpha = 0.05$, about 1.5% of tokens) is the least
+identifiable; under the flat shape some seeds fail to recover it as a topic at
+all, and its $\alpha$ error is large for that reason rather than because of the
+estimator.
+
+**Open observation: the fitted $\boldsymbol\eta$ magnitude runs about 10% above
+the oracle**, and $\alpha_0$ 3-8% below it. Consistent in sign and size across
+shapes, seeds, and run lengths, so it is not slow convergence of the estimate;
+the estimators match the R reference to 1e-15, so it is not their code.
+
+*Diagnosed 2026-12-16* (`minka-bias-diagnostic.R`, needs the unshipped snapshot
+hook in `minka-bias-snapshot.patch`; full table in `minka-review.md`). Priors
+held at the truth, 20 seeds per shape, 100 count snapshots per run:
+
+- **One sample per update is not the cause.** Estimating from one snapshot or
+  from the likelihood averaged over 5, 20 or 100 snapshots differs by under 0.5
+  points. MALLET-style averaging or stochastic-approximation EM would not help.
+- **The bias is present with the priors at the truth**: $\boldsymbol\eta$ +2.7%
+  (matrix) and +8.6% (flat) above the oracle, $\alpha_0$ -1.4% and -10.3%. The
+  estimation loop's feedback adds the rest in the matrix case (to +8.2%).
+- **So it is not the words-only target either:** by Fisher's identity, exact
+  posterior draws at the true priors give a score with zero mean over data
+  sets, and the flat oracle is unbiased (+1.6%).
+- **Not topic recovery:** recovered and unrecovered seeds show the same bias.
+
+*Follow-up, same day* (`minka-bias-trueinit.R`): priors at the truth, chains
+started at the simulation's TRUE assignments (an exact posterior draw, so an
+exact sampler would keep the estimates' mean at the oracle, as in Geweke's
+"getting it right" test) drift away and settle at $\boldsymbol\eta$ about +3%
+and $\alpha_0$ -2% to -4%, 10+ standard errors. **The sampler's stationary
+distribution is not the exact posterior.** In the matrix case the informed
+start settles at the same values. In the flat case it settles further out
+(+8.6%, -10.4%) and the two do not meet in 1000 iterations: a separate,
+initialization-dependent mode.
+
+Mechanism: the MH ratios (design notes, "The Metropolis-Hastings Derivation")
+use counts that include the moving token, as the reference `LDA.hpp` does. The
+exact conditional excludes it, so neither proposal cancels exactly. The word
+proposal's correction factor is a $v$-indexed lookup in the doc pass, which the
+design exists to avoid. Add the delayed (stale) counts. **These are warpLDA's
+own approximations, not port bugs, and they bias every posterior summary, not
+just estimated priors.** The quality gates compare model quality, not
+stationary-distribution exactness, so they could not see this. Not a reason to
+reopen any decision yet.
+
+*MALLET control, same day* (`minka-mallet-compare.R`, MALLET 2.1.1, flat
+corpora only; MALLET estimates only a symmetric beta). MALLET's exact collapsed
+Gibbs sampler started at the truth with the priors fixed stays on the oracle
+(-0.1%, +0.0%), which also validates the test. MALLET estimating lands on the
+oracle: $\boldsymbol\eta$ +1.1% (2.1), $\alpha_0$ -0.3% (0.9), against
+tidylda's +10.9% and -7.9%. MALLET from a random start with fixed priors is
+still +4.4% and -3.9% after 1000 iterations, so slow mixing from non-truth
+starts is common to both samplers. **Conclusion: the estimation bias is
+warpLDA's sampler approximation, not the Minka estimators.**
+
+*Exact sampler, same day* (scratch only, `TIDYLDA_EXACT` in
+`minka-bias-snapshot.patch`; `minka-exact-check.R`). Proposals are drawn from
+the current counts without the token itself, and accepted with warpLDA's
+ratios with the "-1" restored and a current $C_k$. Exact
+Metropolis-within-Gibbs, one thread.
+- **It stays on the oracle from the truth start** (all within 0.6%).
+- **With estimation on, it removes almost all of the bias:**
+  $\boldsymbol\eta$ +2.9% and +1.6% (matrix, flat), $\alpha_0$ +0.0% and
+  -0.3%, against the shipped +8.2%/+10.9% and -2.8%/-7.9%. It also recovers
+  more flat-case topics (19 of 20 seeds against 15).
+- **Cost on one thread:** 1.7x per iteration at 0.3M tokens, 2.8x at 3M tokens
+  (K = 50), from scattered reads into the other view's tokens. Exactness also
+  gives up lock-free parallelism, which was not measured.
+- **Options, not decided:** an exact mode, an exact phase around the updates,
+  or documenting the approximation. Choosing one would be a new decision-log
+  entry. Small open residual: matrix $\boldsymbol\eta$ +2.9% under the exact
+  sampler. *Superseded by the root-cause entry below.*
+
+*Root cause, 2026-12-17 (issue #85).* Scratch builds, scripts and full tables
+are in `/home/tommy/warplda-exactness` (README there), outside the repo.
+
+- **The paper does not claim exact posterior sampling.** WarpLDA (VLDB 2016,
+  §4.2) is Monte-Carlo EM for a MAP estimate of $(\Theta, \Phi)$; its E-step
+  target, Eq. (5), uses counts that include the token, from substituting
+  alpha' - 1 and beta' - 1. Its guarantees are MCEM convergence to a MAP
+  solution and MH convergence to Eq. (5) with counts fixed and M -> infinity.
+  §3's "provable MH guarantees" overstates it.
+- **The original code does not match our reference.** `thu-ml/warplda`
+  (`src/warplda.cpp`) subtracts the token in both phases (`cxk(oldk)+alpha-1`,
+  `ck[oldk]+beta_bar-1`, `-(newk==originalk)`); text2vec's `LDA.hpp`, the
+  design notes, and so tidylda use the paper's Eq. (7) without it.
+- **The issue's mechanism needed one correction.** A proposal drawn while the
+  token sits at its current topic is fine with inclusive counts: the reverse
+  move's proposal comes from the post-move state, so the proposed view's factor
+  cancels exactly. Only the non-cancelling factors ($C^d_{dk}$, $C^v_{kv}$ and
+  $C_k$ for the current topic) need the "-1", all cache-resident.
+- **Decomposition** (variants by environment switch; toy corpora against exact
+  enumeration, then truth-start drift and estimation recovery at realistic
+  scale). The "-1" alone takes alpha_0 from -4.4% to -0.6% (truth start, flat)
+  but leaves eta about +2.2%; a fresh word-proposal removes that; stale
+  doc-proposals and stale $C_k$ are not measurable at realistic scale.
+- **The fix: Polya-urn proposals.** Augment $p(\mathbf z)$ with
+  $g_{kv} \mid \mathbf z \sim \text{Gamma}(C^v_{kv} + \eta_{kv})$. The
+  $\Gamma(C^v_{kv}+\eta_{kv})$ terms cancel, so an independence proposal
+  proportional to $g_{\cdot v}$ is accepted with exactly the shipped pi_w with
+  the "-1". Drawn right after word v's block, $g_{\cdot v}$ is an exact
+  conditional draw, not a stale one. The doc pass reads only the proposals, and
+  given the counts they are Dirichlet-multinomial: a Polya urn that draws from
+  the existing alias table with weight (n_v + eta_bar_v), else copies an earlier
+  proposal of the same word. No gammas, no new memory traffic. Documents work
+  the same way with $\text{Gamma}(C^d_{dk} + \alpha_k)$.
+- **Result.** "-1" plus both urns leaves within-pass $C_k$ staleness as the only
+  approximation. With $C_k$ current it matches exact enumeration at `mh_steps`
+  1 and 2. At realistic scale it is indistinguishable from the exact sampler:
+  truth start -0.4/-0.3 (eta) and +0.2/-0.1 (alpha_0) against the exact
+  sampler's -0.5/-0.4 and +0.1/-0.1 (shipped +3.0/+3.5 and -2.3/-4.4); with
+  estimation on +3.0/+1.6 and -0.2/+0.1 (exact +2.7/+0.7 and +0.2/-0.1; shipped
+  +8.2/+10.1 and -3.1/-7.6). Identical at 1 and 4 threads. Cost per iteration against
+  shipped, unoptimized scratch: "-1" free; plus the word urn 1.0-1.15x, which is
+  already indistinguishable from exact at realistic scale; plus the doc urn
+  1.3-1.45x (exact sampler 2.4-5.2x, one thread).
+- **A trap.** Instantiating $\phi = g / G$ in the doc pass (acceptance with
+  G_k / G_k') is exact under Gibbs but biased under MH, because the kernel then
+  depends on $G$ and $G \mid \mathbf z$ carries $C_k$ (van Dyk and Jiao 2015,
+  MH within partially collapsed Gibbs). Confirmed by a one-step invariance test.
+- **Open.** `mh_steps > 1` needs thu-ml's `-(k == original)` on the snapshot
+  $C_k$ (untested). The residual matrix-eta +2-3% appears under the exact
+  sampler too: the estimation schedule, not the sampler.
+
+*Fix built, 2026-12-18 (D26, branch `issue-85`).* The maintainer chose the
+fix and a separate branch stacked on `minka`; #86 waits for it. Commit
+`5acd597`. What changed, the proof and the remaining approximation are in D26
+and design notes "Exactness of the Corrected Sampler".
+
+- **Exactness, toy corpora** (`e0-enumerate.R`, 2M iterations x 16 seeds
+  against exact enumeration, four corpora). A validation-only build that keeps
+  $C_k$ live matches at `mh_steps` 1 and 2: max $|z| \le 2.8$ over every
+  statistic. Production shows only the $C_k$-snapshot error (max error
+  0.007-0.07 on 10-token toys), now the same at `mh_steps` 2 as at 1.
+- **Minka recovery** (estimation on, 20 seeds): $\boldsymbol\eta$ magnitude
+  +2.5 / +1.5% (matrix / flat), $\alpha_0$ +0.1 / -0.3%; the exact sampler gave
+  +2.7 / +0.7 and +0.2 / -0.1, the pre-D26 engine +8.2 / +10.1 and -3.1 / -7.6.
+- **Tests.** All 88 pass with `NOT_CRAN=true`, including thread-count
+  invariance with and without estimation. Two test changes, both in D26.
+- **Gate vs Gibbs: 8/8 PASS** (`compare.R baseline-5abaa96.rds
+  run-d26-fixed.rds`; 100 seeds per cell, priors fixed). Two cells flagged
+  `check` for beating Gibbs by more than the margin's resolution; sd ratios
+  0.69-1.13, so not a chain that stopped moving.
+
+  | cell | metric | Gibbs | D26 | diff | margin |
+  |---|---|---|---|---|---|
+  | medium/K=10 | $R^2$ | 0.1000 | 0.1015 | +0.0015 | 0.0050 |
+  | medium/K=10 | coherence | 0.1119 | 0.1133 | +0.0013 | 0.0056 |
+  | medium/K=50 | $R^2$ | 0.2056 | 0.2091 | +0.0035 | 0.0103 |
+  | medium/K=50 | coherence | 0.1267 | 0.1316 | +0.0049 | 0.0063 |
+  | small/K=10 | $R^2$ | 0.2189 | 0.2274 | +0.0084 | 0.0109 |
+  | small/K=10 | coherence | 0.1217 | 0.1254 | +0.0036 | 0.0061 |
+  | small/K=50 | $R^2$ | 0.5096 | 0.5181 | +0.0085 | 0.0255 |
+  | small/K=50 | coherence | 0.1637 | 0.1663 | +0.0026 | 0.0082 |
+
+- **Paired against the pre-D26 engine: 8/8 PASS, and better in every cell**
+  (`minka-compare.R run-warp-fixed.rds run-d26-fixed.rds`; initialization is
+  unchanged, so seed $i$ gives both arms the same initial state). Paired
+  differences: $R^2$ +0.0004 / +0.0025 / +0.0037 / +0.0152 and coherence
+  +0.0015 / +0.0026 / +0.0053 / +0.0054 (medium/10, medium/50, small/10,
+  small/50); all but medium/K=10 coherence significant at 0.05. Consistent with
+  the pre-D26 engine having effectively sampled under $\boldsymbol\alpha+1$ and
+  $\boldsymbol\eta+1$, i.e. over-smoothed. Against Gibbs the pre-D26 engine's
+  differences were mixed in sign (4 of 8 cells above); D26's are positive in
+  all 8. Why an exact sampler beats the stored Gibbs baseline at all is not
+  established: the baseline predates the warp project (5abaa96), and the gate
+  is one-sided by design.
+- **Estimation gate re-run on D26: 8/8 PASS, unpaired and paired**
+  (`minka-compare.R run-d26-fixed.rds run-d26-minka.rds`). Settled priors:
+  $\alpha_0$ 1.62 / 5.21 / 1.41 / 3.88 (fixed 1 or 5), $\boldsymbol\eta$
+  magnitude 472 / 109 / 137 / 29.5 (fixed 222 or 34.4), for medium/10,
+  medium/50, small/10, small/50.
+- **Cost** (`e3-lib-timing.R`, installed builds of this commit and of
+  `minka` at 67fd4af, processes interleaved, min over 6 reps, 90 - 30 iterations, scalar prior, no estimation):
+
+  | corpus | threads | `minka` s/iter | D26 s/iter | ratio |
+  |---|---|---|---|---|
+  | simulated 0.3M tokens, K=8 | 1 | 0.0130 | 0.0118 | 0.91 |
+  | | 8 | 0.00167 | 0.00178 | 1.07 |
+  | simulated 3M tokens, K=50 | 1 | 0.166 | 0.166 | 1.00 |
+  | | 8 | 0.0212 | 0.0219 | 1.03 |
+  | simulated 3M tokens, K=200 | 1 | 0.177 | 0.190 | 1.07 |
+  | | 8 | 0.0242 | 0.0242 | 1.00 |
+
+  The 8-thread cells needed six reps to settle; three gave 0.65-1.24x either
+  way. Results: `/home/tommy/warplda-exactness/results/e3-prod-v2-vs-minka.txt`.
+  A first version that drew urn indices with `rng.below()` cost about 1.3x:
+  `below()` spends two 64-bit divisions per call, and with the urn about half
+  of all draws copy. Every urn draw now takes one uniform and reads its branch
+  and index from it.
+
+**`refit()` new topics do not collapse.** Over 20 seeds with `additional_k = 2`
+and `estimate_alpha = 1`, the smallest new-topic $\alpha$ was 0.089 and the new
+topics' token share fell from 0.146 (alpha fixed) to 0.116 -- moved, not
+collapsed. This is why D23 has no protection window.
+
+**Overhead.** `minka-overhead.R`, installed build, updates every iteration
+(`burnin = -1`), per-iteration cost by differencing iteration counts, configurations
+interleaved, minimum over repetitions. Cost of one update as a multiple of one
+full sweep (both passes):
+
+| corpus | $\boldsymbol\eta$ | threads | sweep | $\boldsymbol\alpha$ | $\boldsymbol\eta$ | both |
+|---|---|---|---|---|---|---|
+| `nih_sample_dtm`, $K = 10 / 50$ | scalar | 1 | 5.9 / 17 ms | 0.04-0.09x | 0.20-0.26x | 0.29-0.30x |
+| | scalar | 8 | 1.5 / 4.1 ms | 0.15-0.18x | 0.70-1.07x | 0.90-1.16x |
+| | matrix | 1 | 5.8 / 17 ms | 0.04-0.09x | 1.04-1.23x | 1.12-1.25x |
+| | matrix | 8 | 1.4 / 4.0 ms | 0.15-0.19x | 4.1-5.3x | 4.3-5.4x |
+| simulated, $D{=}50$k, $V{=}19.5$k, $N{=}5.0$M, $K = 50 / 200$ | scalar | 1 | 513 / 650 ms | 0.29-0.35x | 0.03-0.09x | 0.38-0.54x |
+| | scalar | 8 | 113 / 149 ms | 0.38-0.70x | 0.37-0.62x | 0.83-1.32x |
+| | matrix | 1 | 494 / 661 ms | 0.32-0.39x | 0.31-0.69x | 0.73-1.10x |
+| | matrix | 8 | 113 / 143 ms | 0.52-0.70x | 1.2-3.4x | 2.0-4.1x |
+
+The update is mostly serial, so its relative cost grows with threads while the
+sweep's shrinks. **This table overstates the cost**, and predates D24: updates
+ran from iteration 1, so most were early updates of a still-moving estimate,
+which cost about twice what a settled one does. The large-corpus rows are
+min-of-3 over an 8-iteration difference and noisy.
+
+**Settled cost, with Newton, at a 100k vocabulary** (`minka-largev.R`):
+simulated $D{=}200$k, $V{=}100$k, $N{=}30$M, $K{=}200$, 8 threads; an eta update
+every iteration, cost by differencing iterations 10 and 25, so only settled
+updates count. A sweep is 194 ms (185 ms scalar).
+
+| case | eta update | per sweep | at $t{=}10$ |
+|---|---|---|---|
+| `tidylda()`, vector $\boldsymbol\eta$ | 388 ms | 2.0x | ~20% |
+| `tidylda()`, scalar $\boldsymbol\eta$ | 132 ms | 0.71x | ~7% |
+| `refit()`, $K = 200 + 5$ | 63 ms | 0.52x | ~5% |
+| `refit()`, $K = 200 + 20$ | 73 ms | 0.59x | ~6% |
+
+Where the vector-$\boldsymbol\eta$ update goes: the estimator alone, serial, on
+the settled counts (3.3M nonzeros, 16% of $V \times K$) takes 449 ms for 4
+Newton iterations (785 ms for 7 from 3x off), 34 ns per nonzero per iteration --
+dearer than the fixed point's 20 ns because large counts call `R::trigamma` as
+well. So it is essentially all estimator. Under a scalar prior the histogram
+estimator takes 31 ms and the rest, about 100 ms, is the $C^v$ rebuild (30M
+scattered writes into a 20M-entry array) and the histogram build.
+
+**Parallelized** (after the table above was measured). The estimator's
+per-word loops (evaluating $A$ and $g'$, the flat-shape histogram, `refit()`'s
+compact list) and the $C^v$ rebuild run on the thread pool, split by word. Each
+word writes only its own slots and every reduction runs afterwards in word or
+chunk order, with integer partials exact, so results are identical at any
+thread count (tested at 1, 3 and 4 threads on all three paths). Below
+$V \times K = 2^{20}$ the estimator stays serial; the answer is the same either
+way. `R::digamma` and `R::trigamma` were replaced by local versions
+(`digamma_pos`, `trigamma_pos`: recurrence to $x \ge 10$, then the asymptotic
+series; within 1e-13 of R's), because nmath can reach R's warning machinery,
+which must not happen on a worker thread. They are also about twice as fast:
+the serial estimator fell from 34 to 18 ns per nonzero per iteration.
+
+Same corpus and script, parallel build:
+
+| case | eta update, serial | parallel | per sweep | at $t{=}10$ |
+|---|---|---|---|---|
+| `tidylda()`, vector $\boldsymbol\eta$ | 388 ms | 94 ms | 0.52x | ~5% |
+| `tidylda()`, scalar $\boldsymbol\eta$ | 132 ms | 60 ms | 0.33x | ~3% |
+| `refit()`, $K = 200 + 5$ | 63 ms | 16 ms | 0.13x | ~1% |
+| `refit()`, $K = 200 + 20$ | 73 ms | 42 ms | 0.40x | ~4% |
+
+The `refit()` rows are min-of-2 and noisy. What remains in the vector case is
+mostly the serial parts: the Newton bookkeeping, the in-order sum over $V$, and
+rescaling $\boldsymbol\eta$.
+
+**A pre-existing `refit()` defect, fixed on this branch.** With
+`prior_weight = NA` and a scalar or vector base `eta`, `refit()` sampled with the
+full matrix -- including the added topics' rows at `additional_eta_sum` -- but
+`new_tidylda()` stored only the first value or row, because the class label was
+the base model's. `refit()` now relabels eta as a matrix whenever adding topics
+or vocabulary left it non-uniform. Sampling, `beta` and `theta` are unchanged;
+only the stored prior is corrected.
+
+**Harness changes.** `run-benchmark.R --lib=PATH` loads an installed build instead
+of `load_all()`; `bench-lib.R` gains the `warp-fixed` and `warp-minka` arms,
+records the final priors per fit, and `git_head()` now quotes the repository
+path (an iCloud checkout path has spaces, and the old call returned NA silently).
 
 ---
 

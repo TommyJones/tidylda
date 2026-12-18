@@ -38,6 +38,7 @@
 
 #include <vector>
 #include <cstddef>
+#include <algorithm>
 
 namespace warp {
 
@@ -93,6 +94,38 @@ public:
   // need no branch per token -- only this one, per word.
   const float* column(std::size_t w) const {
     return scalar_ ? rep_.data() : &e_[w * k_];
+  }
+
+  // ---- Hyperparameter estimation (Minka; warp_hyper.h) ----------------------
+  //
+  // Only the MAGNITUDE of a row is ever estimated; its shape is fixed. Both
+  // setters below rebuild from the caller's ORIGINAL double-precision values
+  // times a factor, never from the stored floats, so repeated updates cannot
+  // compound float rounding. And both recompute eta_bar exactly the way the
+  // constructors do -- accumulated in double over V, before the downcast --
+  // so an estimated prior is stored on the same terms as a supplied one (D5).
+
+  // Matrix mode: row k becomes eta_kv[k, ] * factor[k]. eta_kv is the K x V
+  // column-major input the matrix constructor was given.
+  void rescale_rows(const double* eta_kv, const std::vector<double>& factor) {
+    std::fill(bar_.begin(), bar_.end(), 0.0);
+    for (std::size_t w = 0; w < v_; w++) {
+      const double* col = eta_kv + w * k_;
+      for (std::size_t t = 0; t < k_; t++) {
+        const double val = col[t] * factor[t];
+        bar_[t] += val;
+        e_[w * k_ + t] = static_cast<float>(val);
+      }
+    }
+  }
+
+  // Scalar mode: every entry becomes `eta`. Same accumulation as the scalar
+  // constructor, so a re-estimated scalar fit still matches the matrix path.
+  void set_scalar(double eta) {
+    std::fill(rep_.begin(), rep_.end(), static_cast<float>(eta));
+    double b = 0.0;
+    for (std::size_t w = 0; w < v_; w++) b += eta;
+    bar_.assign(k_, b);
   }
 
   double bar(std::size_t k) const { return bar_[k]; }

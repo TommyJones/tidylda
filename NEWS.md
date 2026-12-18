@@ -1,6 +1,73 @@
 # tidylda (development version)
 
+## New features
+
+* **Estimation of the priors following Minka, as in MALLET.** `tidylda()`
+    and `refit()` gain `estimate_alpha` and `estimate_eta`. Both default to
+    `0`, which turns estimation off and leaves the sampler exactly as it is
+    without it. A positive whole number `t` re-estimates that prior every
+    `t` iterations.
+    * `estimate_alpha` estimates `alpha` as a full asymmetric vector, using
+      MALLET's histogram form of the update. A scalar `alpha` comes back as a
+      vector. Each entry is kept at or above `1e-6`, because zero cannot
+      recover under the update.
+    * `estimate_eta` estimates only the *magnitude* of `eta`: the `eta` you
+      supplied is multiplied by one estimated number, the same for every
+      topic. A matrix `eta`, such as expert-seeded topics, keeps each row's
+      shape *and* the rows' relative totals, so a topic given four times
+      another's prior weight keeps that ratio. Estimating every entry would
+      mean `ncol(data)` parameters per topic, each from a single draw. The
+      multiplier solves the same equation
+      as Minka's fixed point, by a safeguarded Newton iteration that converges
+      in a few steps instead of tens. If the data put no upper limit on it, it
+      stops at a bound and warns.
+    * Updates stop at `burnin` when `burnin > -1`, so the averaged posterior
+      is computed under one fixed set of priors.
+    * In `refit()`, `estimate_alpha` updates every topic, transferred and new.
+      `estimate_eta` updates only the topics added by `additional_k`: the
+      transferred topics' `eta` encodes `prior_weight` and is never changed.
+      With `additional_k = 0`, `estimate_eta` has no effect and warns.
+    * A new `hyperparameter_trace` slot records the iteration, the sum of
+      `alpha` and the magnitude of `eta` at each update, for checking
+      convergence. It is absent when no estimation was requested.
+    * Results stay identical at any thread count.
+    * On simulated corpora the estimates match what an exact collapsed Gibbs
+      sampler gives. That needed the sampler fix below (#85): before it, the
+      magnitude of `eta` came out about 10% too large and the sum of `alpha`
+      3-8% too small.
+
+* **`optimize_alpha = TRUE` now means `estimate_alpha = 1`**, with a
+    once-per-session deprecation warning, instead of being ignored. Before
+    0.1.0 it rescaled `alpha` by topic size every iteration while holding its
+    sum fixed; Minka's update estimates both the shape and the sum. If both
+    are given, `estimate_alpha` is used. `optimize_alpha` will be removed in a
+    future release.
+
 ## Bug fixes
+
+* **The sampler now draws from the LDA posterior (#85).** warpLDA as
+    published is Monte-Carlo EM for a single best estimate, not a posterior
+    sampler, and tidylda's version inherited two consequences: its acceptance
+    ratios counted the token being resampled, and its proposals were drawn
+    independently from counts that had gone stale by the time they were used.
+    Both are fixed. The acceptance ratios now leave the token out, and each
+    word's and each document's proposals are drawn together as a Polya urn,
+    which is what makes them exact. Posterior averages and estimated priors
+    now agree with an exact collapsed Gibbs sampler on simulated corpora.
+    It costs nothing measurable: 0.91-1.07x the time per iteration.
+    **Results change**: a model fitted with the same seed is not the same
+    model as under 0.1.0. On the package's benchmark corpora the new
+    sampler's models score slightly better on both R-squared and topic
+    coherence than the old sampler's, and no worse than collapsed Gibbs.
+
+* **`refit()` with `prior_weight = NA` no longer drops the added topics'
+    prior.** When the base model had a scalar or vector `eta`, `refit()`
+    sampled with the full `eta` matrix, including the new topics' rows scaled
+    to `additional_eta_sum`, but returned only the first value (or row). So
+    `model$eta` misreported the prior, and a later `refit()` started from the
+    wrong one. `eta` is now returned as a matrix whenever adding topics or
+    vocabulary left it non-uniform. A scalar base with nothing added still
+    returns a scalar. Sampling, `beta` and `theta` are unchanged.
 
 * **`refit()` no longer runs out of memory when a new document shares no
     vocabulary with the model.** `refit()` initializes from

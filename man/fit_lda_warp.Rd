@@ -17,7 +17,10 @@ fit_lda_warp(
   likelihood_every = 10L,
   mh_steps = 1L,
   threads = 1L,
-  verbose = TRUE
+  verbose = TRUE,
+  estimate_alpha = 0L,
+  estimate_eta = 0L,
+  eta_estimate_topics = NULL
 )
 }
 \arguments{
@@ -50,6 +53,17 @@ when \code{freeze_topics = TRUE}}
 thread count (D12), so this trades wall clock for cores and nothing else}
 
 \item{verbose}{bool, show a progress bar?}
+
+\item{estimate_alpha}{int, run Minka's fixed-point update of alpha every
+this many iterations (at 1-based iterations t, 2t, ...). 0 is off. Updates
+stop at \code{burnin} when \code{burnin > -1}.}
+
+\item{estimate_eta}{int, as \code{estimate_alpha}, for the pooled magnitude
+of eta over the topics flagged in \code{eta_estimate_topics}, solved by a
+safeguarded Newton iteration on the same equation as Minka's fixed point.}
+
+\item{eta_estimate_topics}{logical vector of length K, or NULL for all
+topics: which topics' eta magnitude is estimated.}
 }
 \value{
 Returns a list of counts and diagnostics. \code{Cd} and
@@ -57,6 +71,8 @@ Returns a list of counts and diagnostics. \code{Cd} and
   words by topics (D17). Only the pair the caller can use is materialized:
   \code{Cd}/\code{Cv} when \code{burnin} is -1, \code{Cd_mean}/
   \code{Cv_mean} otherwise. The other pair comes back 0 x 0.
+  \code{eta_at_bound} is TRUE when the last eta update stopped at a bound
+  of the magnitude, which happens when the data put no limit on it.
 }
 \description{
 Metropolis-Hastings replacement for \code{fit_lda_c}. Phase 2:

@@ -20,6 +20,8 @@
   verbose = TRUE,
   likelihood_every = 10,
   mh_steps = 1,
+  estimate_alpha = 0,
+  estimate_eta = 0,
   ...
 )
 }
@@ -42,8 +44,8 @@ greater than \code{burnin}.}
 \item{additional_eta_sum}{Numeric magnitude of prior for additional topics.
 Ignored if \code{additional_k} is 0. Defaults to 250.}
 
-\item{optimize_alpha}{Deprecated as of version 0.1.0 and ignored. See
-\code{\link[tidylda]{tidylda}}.}
+\item{optimize_alpha}{Deprecated. \code{TRUE} is mapped to
+\code{estimate_alpha = 1}. See \code{\link[tidylda]{tidylda}}.}
 
 \item{calc_likelihood}{Logical. Do you want to calculate the log likelihood every iteration?
 Useful for assessing convergence. Defaults to \code{FALSE}.}
@@ -64,6 +66,16 @@ iteration. Defaults to 10. See \code{\link[tidylda]{tidylda}}.}
 
 \item{mh_steps}{Integer. Metropolis-Hastings proposals per token per pass.
 Defaults to 1. See \code{\link[tidylda]{tidylda}}.}
+
+\item{estimate_alpha}{Non-negative whole number. \code{0}, the default,
+keeps \code{alpha} fixed. A positive value \code{t} re-estimates
+\code{alpha} for every topic, transferred and new, every \code{t}
+iterations. See Details, below, and \code{\link[tidylda]{tidylda}}.}
+
+\item{estimate_eta}{Non-negative whole number. \code{0}, the default, keeps
+\code{eta} fixed. A positive value \code{t} re-estimates the
+magnitude of \code{eta} for the topics added by \code{additional_k}
+only. See Details, below.}
 
 \item{...}{Additional arguments, currently unused}
 }
@@ -119,6 +131,25 @@ Update an LDA model using warpLDA's Metropolis-Hastings sampler.
   the same value for their prior.) New entries to \code{eta} have a shape 
   from the average of all previous topics in \code{eta} and scaled by
   \code{additional_eta_sum}.
+
+  \strong{Estimating the priors.} \code{estimate_alpha} and
+  \code{estimate_eta} work as in \code{\link[tidylda]{tidylda}}, with two
+  rules specific to updating a model:
+
+  \code{estimate_alpha} re-estimates \code{alpha} for \emph{all} topics,
+  transferred and new alike. A new corpus can have a different average topic
+  distribution from the one the base model was fit on.
+
+  \code{estimate_eta} re-estimates only the topics added by
+  \code{additional_k}: one multiplier on the new topics' \code{eta}, which
+  starts with each new topic's total at \code{additional_eta_sum}. The transferred topics' \code{eta}
+  is never changed, whatever \code{prior_weight} is, because its magnitude
+  is what \code{prior_weight} sets; estimating it would override that
+  choice. With \code{additional_k = 0} there is nothing to estimate, so
+  \code{estimate_eta} has no effect and gives a warning.
+
+  As in \code{\link[tidylda]{tidylda}}, the estimates come from a single
+  chain and carry its Monte Carlo noise.
 }
 \examples{
 \donttest{

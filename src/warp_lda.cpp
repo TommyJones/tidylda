@@ -14,10 +14,11 @@
 //   word pass  working set C_word[w] | resolves DOC-proposals  via pi_d
 //                                    | draws    WORD-proposals from q_w
 //
-// The cancellations that make this cheap:
+// The cancellations that make this cheap (D26; issue #85). For a token at
+// topic k proposing k', with the token ITSELF EXCLUDED from every count:
 //
-//   pi_w = (C_doc[d][k'] + alpha[k']) / (C_doc[d][k] + alpha[k])
-//          * (C_k + eta_bar) / (C_k' + eta_bar)
+//   pi_w = (C_doc[d][k'] + alpha[k']) / (C_doc[d][k] - 1 + alpha[k])
+//          * (C_k - 1 + eta_bar) / (C_k' + eta_bar)
 //
 //        -- evaluated in the DOC pass, and NO v-indexed quantity survives. This
 //           is what keeps the doc pass cache-resident, and it is a constraint to
@@ -26,11 +27,34 @@
 //           that ignores eta would resurrect eta_{kv} inside pi_w, where v varies
 //           token to token, and defeat the whole design.
 //
-//   pi_d = (C_word[w][k'] + eta) / (C_word[w][k] + eta)
-//          * (C_k + eta_bar) / (C_k' + eta_bar)
+//   pi_d = (C_word[w][k'] + eta) / (C_word[w][k] - 1 + eta)
+//          * (C_k - 1 + eta_bar) / (C_k' + eta_bar)
 //
 //        -- evaluated in the WORD pass, where C_word[w] and (from Phase 3) the
 //           eta column for w are both already in cache.
+//
+// THE "-1" IS NOT OPTIONAL. The warpLDA paper's Eq. (7) uses counts that
+// include the token; that is MCEM for a MAP estimate under priors alpha+1 and
+// eta+1, not a sampler for the collapsed posterior. thu-ml's own code
+// subtracts the token, as here. Without it alpha_0 is underestimated, badly
+// for short documents.
+//
+// THE PROPOSALS ARE POLYA URNS, NOT IID DRAWS. "q_w matches the word factor
+// exactly" is only true for a proposal drawn from a word-local auxiliary
+// psi_w ~ Dir(C_word[w] + eta[.][w]) that is then held fixed until the doc pass
+// resolves it. Integrating psi_w out, the proposals for word w's tokens are
+// the Polya-urn (Dirichlet-multinomial) sequence over C_word[w] + eta: each
+// draw comes from the base with probability A / (A + j), otherwise it copies
+// one of the j earlier draws. The doc proposals are the same over
+// C_doc[d] + alpha, with theta_d as the auxiliary. IID draws from the counts
+// (what the paper and text2vec do) match no valid auxiliary, and leave the
+// chain targeting the wrong distribution -- eta's magnitude came out ~10% high.
+// Proof: warp-planning/warplda-design-notes.md, "Exactness".
+//
+// C_k is the one remaining approximation: each pass reads the snapshot taken
+// before it (D12), as AD-LDA does. With mh_steps > 1 the snapshot still counts
+// the token at its ORIGINAL topic, so the "-1" on C_k follows that topic, not
+// the current one.
 //
 // THE TWO PRIOR SUMS ARE OVER DIFFERENT INDICES. alpha_bar is a sum over topics,
 // sum_k alpha_k. eta_bar is a K-vector summed over the VOCABULARY,
@@ -43,8 +67,11 @@
 // p(k) ~ beta_hat[k][v] * (C^d_dk + alpha_k), and both acceptance ratios get
 // simpler rather than harder:
 //
-//   pi_w = (C^d_dk' + alpha_k') / (C^d_dk + alpha_k)      -- doc pass
+//   pi_w = (C^d_dk' + alpha_k') / (C^d_dk - 1 + alpha_k)  -- doc pass
 //   pi_d = beta_hat[k'][v] / beta_hat[k][v]               -- word pass
+//
+// The word proposals are then exact iid draws from the fixed beta_hat (no urn:
+// beta_hat itself plays psi's part), but the doc proposals are still the urn.
 //
 // No C_k, no eta_bar, no C^v: those terms exist in training only because beta is
 // being re-estimated. And because q_w ~ beta_hat[.][v] is fixed for the whole
@@ -58,6 +85,7 @@
 #include <RcppArmadillo.h>
 #include <progress.hpp>
 #include <RcppThread.h>
+#include <algorithm>
 #include <memory>
 #include <vector>
 #include <cmath>
@@ -67,6 +95,7 @@
 #include "warp_corpus.h"
 #include "warp_eta.h"
 #include "warp_init_sample.h"
+#include "warp_hyper.h"
 #include "matrix_conversions.h"
 
 using namespace Rcpp;
@@ -107,11 +136,21 @@ uint64_t draw_master_seed() {
 //' @param threads int, number of worker threads. Results are identical at any
 //'   thread count (D12), so this trades wall clock for cores and nothing else
 //' @param verbose bool, show a progress bar?
+//' @param estimate_alpha int, run Minka's fixed-point update of alpha every
+//'   this many iterations (at 1-based iterations t, 2t, ...). 0 is off. Updates
+//'   stop at \code{burnin} when \code{burnin > -1}.
+//' @param estimate_eta int, as \code{estimate_alpha}, for the pooled magnitude
+//'   of eta over the topics flagged in \code{eta_estimate_topics}, solved by a
+//'   safeguarded Newton iteration on the same equation as Minka's fixed point.
+//' @param eta_estimate_topics logical vector of length K, or NULL for all
+//'   topics: which topics' eta magnitude is estimated.
 //' @return Returns a list of counts and diagnostics. \code{Cd} and
 //'   \code{Cd_mean} are documents by topics; \code{Cv} and \code{Cv_mean} are
 //'   words by topics (D17). Only the pair the caller can use is materialized:
 //'   \code{Cd}/\code{Cv} when \code{burnin} is -1, \code{Cd_mean}/
 //'   \code{Cv_mean} otherwise. The other pair comes back 0 x 0.
+//'   \code{eta_at_bound} is TRUE when the last eta update stopped at a bound
+//'   of the magnitude, which happens when the data put no limit on it.
 // [[Rcpp::export]]
 Rcpp::List fit_lda_warp(
     const arma::sp_mat&                           dtm_in,
@@ -126,7 +165,10 @@ Rcpp::List fit_lda_warp(
     const std::size_t&                            likelihood_every = 10,
     const std::size_t&                            mh_steps = 1,
     const std::size_t&                            threads = 1,
-    const bool&                                   verbose = true
+    const bool&                                   verbose = true,
+    const std::size_t&                            estimate_alpha = 0,
+    const std::size_t&                            estimate_eta = 0,
+    Rcpp::Nullable<Rcpp::LogicalVector>           eta_estimate_topics = R_NilValue
 ) {
 
   const std::size_t K = alpha_in.size();
@@ -137,6 +179,9 @@ Rcpp::List fit_lda_warp(
   if (mh_steps < 1) stop("mh_steps must be at least 1");
   if (burnin >= 0 && static_cast<std::size_t>(burnin) >= iterations) {
     stop("burnin must be less than iterations");
+  }
+  if (freeze_topics && (estimate_alpha > 0 || estimate_eta > 0)) {
+    stop("hyperparameter estimation is not available with frozen topics");
   }
 
   // =========================================================================
@@ -268,7 +313,9 @@ Rcpp::List fit_lda_warp(
   }
 
   // ---- priors ----
-  const std::vector<double> alpha = alpha_in;
+  // Not const: Minka estimation (warp_hyper.h) updates both priors in place.
+  // When estimate_alpha and estimate_eta are 0, neither is ever touched.
+  std::vector<double> alpha = alpha_in;
   double alpha_bar = 0.0;
   for (std::size_t k = 0; k < K; k++) alpha_bar += alpha[k];
 
@@ -277,7 +324,7 @@ Rcpp::List fit_lda_warp(
   // D20: a 1 x 1 eta_in means the user passed a scalar, and format_eta() did not
   // materialize K x V for it. Scalar mode holds one K-length array instead.
   const bool eta_is_scalar = (eta_in.nrow() == 1 && eta_in.ncol() == 1);
-  const Eta eta =
+  Eta eta =
       freeze_topics   ? Eta(nullptr, 0, 0)
       : eta_is_scalar ? Eta(static_cast<double>(eta_in(0, 0)), K, V)
                       : Eta(eta_in.begin(), K, V);
@@ -289,10 +336,77 @@ Rcpp::List fit_lda_warp(
 
   // D19: alias table over alpha for the doc-proposal's prior branch. That
   // branch must draw proportional to alpha_k, which a uniform draw achieves only
-  // when alpha is symmetric -- and tidylda permits a vector. Built once, since
-  // D7 removed optimize_alpha and alpha is fixed for the run.
+  // when alpha is symmetric -- and tidylda permits a vector. alpha is fixed
+  // between hyperparameter updates (D7 as amended), so this is built once and
+  // rebuilt only on iterations where alpha is re-estimated.
   AliasTable alpha_alias;
   alpha_alias.setup(alpha);
+
+  // ---- Minka hyperparameter estimation (warp_hyper.h) ----
+  //
+  // Which topics' eta magnitude is estimated. tidylda() estimates all of them;
+  // refit() only those added by additional_k, because a transferred topic's
+  // magnitude encodes prior_weight and estimating it would override that.
+  std::vector<bool> eta_est(K, true);
+  if (eta_estimate_topics.isNotNull()) {
+    Rcpp::LogicalVector m(eta_estimate_topics);
+    if (static_cast<std::size_t>(m.size()) != K)
+      stop("eta_estimate_topics must have one entry per topic");
+    for (std::size_t k = 0; k < K; k++) eta_est[k] = (m[k] == TRUE);
+  }
+  std::size_t n_eta_est = 0;
+  for (std::size_t k = 0; k < K; k++) n_eta_est += eta_est[k] ? 1 : 0;
+
+  // Scalar eta is a flat shape shared by every topic, so a pooled magnitude
+  // keeps it scalar -- but only if every topic is pooled together.
+  if (estimate_eta > 0 && eta_is_scalar && n_eta_est != K) {
+    stop("a scalar eta can only be estimated across all topics");
+  }
+
+  // Shape and magnitude bookkeeping. A row's shape m_k = eta_in[k, ] / row0[k]
+  // is never changed; only factor[k] moves, and the prior is always rebuilt as
+  // eta_in * factor from the original doubles (Eta::rescale_rows). Every
+  // estimated topic gets the SAME factor (D25), so the estimate is one
+  // multiplier on the eta the caller supplied and rows keep their relative
+  // totals.
+  std::vector<double> eta_row0((estimate_eta > 0 && !eta_is_scalar) ? K : 0, 0.0);
+  std::vector<double> eta_factor(eta_row0.size(), 1.0);
+  double eta_scalar_value = eta_is_scalar ? static_cast<double>(eta_in(0, 0)) : 0.0;
+  if (!eta_row0.empty()) {
+    const double* e = eta_in.begin();
+    for (std::size_t v = 0; v < V; v++)
+      for (std::size_t k = 0; k < K; k++) eta_row0[k] += e[v * K + k];
+  }
+  // rho_k = row0[k] / (mean of row0 over the estimated topics): topic k's share
+  // of the pooled magnitude (warp_hyper.h). Left empty -- all ones -- when the
+  // estimated rows have identical totals, as for a vector eta and for refit()'s
+  // added topics, so those cases compute exactly what they did before D25.
+  std::vector<double> eta_rho;
+  if (!eta_row0.empty() && n_eta_est > 0) {
+    bool equal = true;
+    double first = -1.0, total = 0.0;
+    for (std::size_t k = 0; k < K; k++) {
+      if (!eta_est[k]) continue;
+      if (first < 0.0) first = eta_row0[k];
+      else if (eta_row0[k] != first) equal = false;
+      total += eta_row0[k];
+    }
+    if (!equal) {
+      const double mean = total / static_cast<double>(n_eta_est);
+      eta_rho.assign(K, 1.0);
+      for (std::size_t k = 0; k < K; k++)
+        if (eta_est[k]) eta_rho[k] = eta_row0[k] / mean;
+    }
+  }
+  bool eta_was_estimated = false;
+  // Whether the LAST eta update stopped at a bound of the magnitude (see
+  // minka_eta_magnitude): the R side warns, since the data then set no limit.
+  bool eta_at_bound = false;
+
+  // The trace: (1-based iteration, alpha_0, eta magnitude) at every update.
+  // The magnitude is the mean row sum over the topics being estimated, or over
+  // all topics when eta is not estimated.
+  std::vector<double> hyper_trace;
 
   // ---- counts ----
   // Cd is document-major, Cv is WORD-major internally so that the K counts for
@@ -408,6 +522,62 @@ Rcpp::List fit_lda_warp(
     }
   }
 
+  // Doc-proposals for document d: the Polya urn over C_doc[d] + alpha (D26).
+  // Used by doc-pass step 2 and by the redraw after an alpha update.
+  //
+  // Draw j (0-based, over the doc's Ld * mh_steps proposals in storage order)
+  // takes ONE uniform u on [0, A + j), A = Ld + alpha_bar, and every branch
+  // reads what it needs from u itself:
+  //   u < Ld        copy token floor(u)'s current topic: a uniformly random
+  //                 token, distributed exactly as C_doc[d][k] / Ld;
+  //   u < A         the alpha alias table, with (u - Ld) / alpha_bar as its
+  //                 first uniform;
+  //   otherwise     copy earlier proposal floor(u - A), uniform on the j so far.
+  // The first two branches together are the old iid q_d. The third is the
+  // urn, and it reads only this doc's own z_ slots, which are contiguous and
+  // were just written: no buffer and no scattered read.
+  //
+  // WHY floor(u) AND NOT rng.below(). Given its branch, u is uniform on the
+  // branch's interval, so floor() of the offset is a uniform index -- up to
+  // the 2^-53 granularity of unif(), far below anything a chain can detect.
+  // below() is exact but costs two 64-bit divisions per call (its rejection
+  // threshold and the final %), and with the urn about half of all draws
+  // copy: measured, below() here and in the word urn made the sampler
+  // ~1.3x slower than the iid draw it replaced. The min() clamps guard the
+  // rounding of u to the top of its interval.
+  //
+  // Reads old_z, so it must run after the doc's proposals have been resolved.
+  auto draw_doc_proposals = [&](token_t begin, token_t end, Xoshiro256pp& rng) {
+    const std::size_t Ld = end - begin;
+    const double Ldd = static_cast<double>(Ld);
+    const double A = Ldd + alpha_bar;
+    const double inv_alpha_bar = 1.0 / alpha_bar;
+    std::size_t j = 0;
+    for (token_t i = begin; i < end; i++) {
+      for (std::size_t m = 0; m < mh_steps; m++, j++) {
+        const double u = rng.unif() * (A + static_cast<double>(j));
+        topic_t kk;
+        if (u < Ldd) {
+          const std::size_t r = std::min(static_cast<std::size_t>(u), Ld - 1);
+          kk = corpus.old_z(begin + r);
+        } else if (u < A) {
+          kk = static_cast<topic_t>(
+              alpha_alias.sample((u - Ldd) * inv_alpha_bar, rng.unif()));
+        } else {
+          const std::size_t r = std::min(static_cast<std::size_t>(u - A), j - 1);
+          kk = (mh_steps == 1) ? corpus.proposal(begin + r, 0)
+                               : corpus.proposal(begin + r / mh_steps, r % mh_steps);
+        }
+        corpus.proposal(i, m) = kk;
+      }
+    }
+  };
+
+  // Word-proposal urn buffer, per chunk (see word-pass step 2). Word w's
+  // proposals are written through word_token(), i.e. scattered, so the urn
+  // keeps its own cache-hot copy of the draws so far.
+  std::vector<std::vector<topic_t>> word_urn(freeze_topics ? 0 : n_chunks);
+
   Progress progress(iterations, verbose);
 
   // =========================================================================
@@ -440,20 +610,28 @@ Rcpp::List fit_lda_warp(
 
       // 1. Resolve pending word-proposals via pi_w.
       for (token_t i = begin; i < end; i++) {
+        // The token's topic when this pass's snapshot of C_k was taken; see
+        // the header on mh_steps > 1.
+        const topic_t k0 = corpus.old_z(i);
         for (std::size_t m = 0; m < mh_steps; m++) {
           const topic_t k  = corpus.old_z(i);
           const topic_t kp = corpus.proposal(i, m);
           if (kp == k) continue;
 
-          // pi_w. The (C_k + eta_bar) factor exists only because beta is
+          // pi_w, with the token excluded from every count (D26): C_doc[d] is
+          // current, so it counts the token at k; the C_k snapshot counts it
+          // at k0. The (C_k + eta_bar) factor exists only because beta is
           // being re-estimated; with topics frozen the word factor of p is the
           // fixed beta_hat, which cancels against q_w exactly, leaving just the
           // document ratio.
+          const double doc_ratio =
+              (Cd_d[kp] + alpha[kp]) / (Cd_d[k] - 1 + alpha[k]);
           const double accept =
               freeze_topics
-                  ? ((Cd_d[kp] + alpha[kp]) / (Cd_d[k] + alpha[k]))
-                  : ((Cd_d[kp] + alpha[kp]) / (Cd_d[k] + alpha[k])) *
-                    ((Ck[k] + eta_bar[k]) / (Ck[kp] + eta_bar[kp]));
+                  ? doc_ratio
+                  : doc_ratio *
+                    ((static_cast<double>(Ck[k] - (k == k0)) + eta_bar[k]) /
+                     (static_cast<double>(Ck[kp] - (kp == k0)) + eta_bar[kp]));
 
           if (rng.unif() < accept) {
             // C_doc must be maintained here, not just rebuilt in step 0: it is
@@ -480,25 +658,167 @@ Rcpp::List fit_lda_warp(
         for (std::size_t k = 0; k < K; k++) s[k] += Cd_d[k];
       }
 
-      // 2. Draw doc-proposals from q_d proportional to C_doc[d][k] + alpha[k].
-      // Drawn in O(1) without a table: with probability Ld/(Ld + alpha_bar)
-      // copy a uniformly random token's topic (which is distributed exactly as
-      // C_doc[d][k]/Ld), otherwise draw from the alpha alias table.
-      const double p_position =
-          static_cast<double>(Ld) / (static_cast<double>(Ld) + alpha_bar);
+      // 2. Draw doc-proposals: the Polya urn over C_doc[d] + alpha (D26).
+      draw_doc_proposals(begin, end, rng);
+    }
+    });
 
-      for (token_t i = begin; i < end; i++) {
-        for (std::size_t m = 0; m < mh_steps; m++) {
-          if (rng.unif() < p_position) {
-            corpus.proposal(i, m) = corpus.old_z(begin + rng.below(Ld));
+    // -----------------------------------------------------------------------
+    // HYPERPARAMETER UPDATE (Minka), at the doc -> word boundary
+    // -----------------------------------------------------------------------
+    // Runs at 1-based iterations t, 2t, 3t, ... and never inside the averaging
+    // window: with burnin > -1 the posterior means average post-burnin counts,
+    // and they must all come from one fixed (alpha, eta). Updates therefore stop
+    // at iteration `burnin` (D22).
+    //
+    // WHY HERE, AND WHAT IT HAS TO REPAIR (D21).
+    //
+    // State at this boundary: C_doc is exact -- the doc pass rebuilt it and kept
+    // it in step with every acceptance (D10) -- and C_k is exact. C_word is
+    // STALE: the doc pass moved tokens and C_word is only rebuilt by the word
+    // pass. So before eta is estimated, C_word is rebuilt from old_z, and then
+    // all three count views describe the same assignment.
+    //
+    // Every token now holds a pending DOC-proposal, drawn from
+    // q_d ~ C_doc + alpha_OLD. The word pass resolves it with pi_d, whose
+    // cancellation assumes q_d used the CURRENT alpha. So if alpha changes here
+    // the pending proposals are redrawn under the new alpha; otherwise one round
+    // of MH would target the wrong distribution. Changing eta here needs no
+    // repair: q_d does not involve eta, and the word pass rebuilds q_w with it.
+    {
+      const std::size_t it1 = t + 1;
+      const bool in_window =
+          (burnin < 0) || (it1 <= static_cast<std::size_t>(burnin));
+      const bool do_alpha =
+          estimate_alpha > 0 && in_window && it1 % estimate_alpha == 0;
+      const bool do_eta =
+          estimate_eta > 0 && n_eta_est > 0 && in_window && it1 % estimate_eta == 0;
+
+      if (do_alpha) {
+        const AlphaHistograms h =
+            build_alpha_histograms(Cd.data(), doc_len.data(), D, K);
+        minka_alpha(h, alpha);
+
+        alpha_bar = 0.0;
+        for (std::size_t k = 0; k < K; k++) alpha_bar += alpha[k];
+        alpha_alias.setup(alpha);
+        if (calc_likelihood)
+          for (std::size_t k = 0; k < K; k++) lg_alpha[k] = lgamma(alpha[k]);
+
+        // Redraw the pending doc-proposals from the urn under the new alpha
+        // (in the proof's terms, theta | z under the new target): the same
+        // draw as doc-pass step 2, on its own stream (Pass::hyper) so it
+        // shares no uniforms with the doc pass and stays thread-count
+        // invariant (D12).
+        run_parallel([&](int c) {
+          for (std::size_t d = chunk_lo(D, c); d < chunk_hi(D, c); d++) {
+            Xoshiro256pp rng = work_item_rng(master, t, Pass::hyper, d);
+            const token_t begin = corpus.doc_begin(d);
+            const token_t end   = corpus.doc_end(d);
+            if (begin == end) continue;
+            draw_doc_proposals(begin, end, rng);
+          }
+        });
+      }
+
+      if (do_eta) {
+        // Bring C_word up to date with old_z (see above). By word, through the
+        // word pass's own index: each word rebuilds only its own row, and
+        // integer counts are exact however the words are split, so this is
+        // thread-count invariant.
+        run_parallel([&](int c) {
+          for (std::size_t w = chunk_lo(V, c); w < chunk_hi(V, c); w++) {
+            int* row = &Cv[w * K];
+            std::fill(row, row + K, 0);
+            for (token_t i = corpus.word_begin(w); i < corpus.word_end(w); i++)
+              row[corpus.old_z(corpus.word_token(i))]++;
+          }
+        });
+
+        // The estimator's per-word loops go to the pool too, except on small
+        // problems, where a fork and join per Newton iteration would cost
+        // more than the work. The result is identical either way.
+        const bool hyper_parallel =
+            static_cast<bool>(pool) && V * K >= kHyperParallelMin;
+        auto run_words = [&](auto&& fn) {
+          run_parallel([&](int c) {
+            fn(static_cast<std::size_t>(c), chunk_lo(V, c), chunk_hi(V, c));
+          });
+        };
+
+        if (eta_is_scalar) {
+          // Flat shape: m_kv = 1/V everywhere, eta per entry = s / V.
+          const double s0 = eta_scalar_value * static_cast<double>(V);
+          auto flat_shape = [](std::size_t, std::size_t) { return 0.0; };
+          const EtaMagnitudeResult r = hyper_parallel
+              ? minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
+                                    flat_shape, true, s0, run_words, n_chunks)
+              : minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
+                                    flat_shape, true, s0, SerialWords{V}, 1);
+          const double s1 = r.s;
+          eta_at_bound = r.at_bound;
+          eta_scalar_value = s1 / static_cast<double>(V);
+          eta.set_scalar(eta_scalar_value);
+        } else {
+          double s0 = 0.0;
+          for (std::size_t k = 0; k < K; k++)
+            if (eta_est[k]) s0 += eta_row0[k] * eta_factor[k];
+          s0 /= static_cast<double>(n_eta_est);
+
+          const double* e = eta_in.begin();
+          const double* row0 = eta_row0.data();
+          const double* rho = eta_rho.empty() ? nullptr : eta_rho.data();
+          // The estimator's weight w_kv = rho_k m_kv (warp_hyper.h).
+          auto shape = [e, row0, rho, K](std::size_t v, std::size_t k) {
+            if (!(row0[k] > 0.0)) return 0.0;
+            const double m = e[v * K + k] / row0[k];
+            return rho ? rho[k] * m : m;
+          };
+          const EtaMagnitudeResult r = hyper_parallel
+              ? minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
+                                    shape, false, s0, run_words, n_chunks, rho)
+              : minka_eta_magnitude(Cv.data(), Ck.data(), V, K, eta_est,
+                                    shape, false, s0, SerialWords{V}, 1, rho);
+          const double s1 = r.s;
+          eta_at_bound = r.at_bound;
+
+          // Topic k's new total is s1 * rho_k, so factor[k] = s1 rho_k / row0[k]
+          // = s1 / mean(row0): the same multiplier for every estimated topic.
+          for (std::size_t k = 0; k < K; k++)
+            if (eta_est[k] && eta_row0[k] > 0.0)
+              eta_factor[k] = rho ? s1 * rho[k] / eta_row0[k] : s1 / eta_row0[k];
+          eta.rescale_rows(e, eta_factor);
+        }
+        eta_was_estimated = true;
+
+        if (calc_likelihood) {
+          if (eta.is_scalar()) {
+            const float* ev = eta.column(0);
+            for (std::size_t k = 0; k < K; k++) lg_eta[k] = lgamma(static_cast<double>(ev[k]));
           } else {
-            corpus.proposal(i, m) =
-                static_cast<topic_t>(alpha_alias.sample(rng.unif(), rng.unif()));
+            for (std::size_t v = 0; v < V; v++) {
+              const float* ev = eta.column(v);
+              for (std::size_t k = 0; k < K; k++)
+                lg_eta[v * K + k] = lgamma(static_cast<double>(ev[k]));
+            }
           }
         }
       }
+
+      if (do_alpha || do_eta) {
+        double mag = 0.0;
+        std::size_t n_mag = 0;
+        for (std::size_t k = 0; k < K; k++) {
+          if (n_eta_est == 0 || estimate_eta == 0 || eta_est[k]) {
+            mag += eta.bar(k);
+            n_mag++;
+          }
+        }
+        hyper_trace.push_back(static_cast<double>(it1));
+        hyper_trace.push_back(alpha_bar);
+        hyper_trace.push_back(n_mag > 0 ? mag / static_cast<double>(n_mag) : 0.0);
+      }
     }
-    });
 
     // -----------------------------------------------------------------------
     // WORD PASS: resolve doc-proposals, draw word-proposals
@@ -538,12 +858,15 @@ Rcpp::List fit_lda_warp(
       // 1. Resolve pending doc-proposals via pi_d.
       for (token_t i = begin; i < end; i++) {
         const token_t tok = corpus.word_token(i);
+        const topic_t k0 = corpus.old_z(tok);  // topic in the C_k snapshot
         for (std::size_t m = 0; m < mh_steps; m++) {
           const topic_t k  = corpus.old_z(tok);
           const topic_t kp = corpus.proposal(tok, m);
           if (kp == k) continue;
 
-          // pi_d. Frozen topics reduce to the ratio of fixed beta_hat entries:
+          // pi_d, with the token excluded from every count (D26): C_word[w] is
+          // current, so it counts the token at k; the C_k snapshot counts it
+          // at k0. Frozen topics reduce to the ratio of fixed beta_hat entries:
           // the document factor of p is exactly q_d and cancels, and there is no
           // C_k normalizer because beta_hat is already a distribution.
           const double e_kp = freeze_topics ? 0.0 : static_cast<double>(eta_w[kp]);
@@ -552,8 +875,9 @@ Rcpp::List fit_lda_warp(
           const double accept =
               freeze_topics
                   ? (beta_w[kp] / beta_w[k])
-                  : ((Cv_w[kp] + e_kp) / (Cv_w[k] + e_k)) *
-                    ((Ck[k] + eta_bar[k]) / (Ck[kp] + eta_bar[kp]));
+                  : ((Cv_w[kp] + e_kp) / (Cv_w[k] - 1 + e_k)) *
+                    ((static_cast<double>(Ck[k] - (k == k0)) + eta_bar[k]) /
+                     (static_cast<double>(Ck[kp] - (kp == k0)) + eta_bar[kp]));
 
           if (rng.unif() < accept) {
             if (!freeze_topics) {
@@ -604,18 +928,53 @@ Rcpp::List fit_lda_warp(
       // dense K-loops do not vectorize and look far more expensive than they are.
       //
       // D15 stands, now on evidence rather than estimate.
+      //
+      // D26: in training the draws are the Polya urn over C_word[w] + eta, not
+      // iid (see the header). Draw j takes one uniform u on [0, A + j), with
+      // A = n_w + sum_k eta_kw: below A it is the alias draw, with u / A as
+      // the table's first uniform; above, it copies earlier draw floor(u - A). Word w's proposals live behind
+      // word_token(), so the earlier draws are kept in a per-chunk buffer
+      // rather than re-read from scattered z_ slots (the 6.7 lesson above).
+      // The buffers' total size is bounded by the proposal array: a chunk's
+      // buffer never exceeds its own words' tokens times mh_steps.
+      //
+      // Frozen topics keep iid draws: beta_hat is fixed, so it is exactly the
+      // proposal the doc pass's cancellation assumes.
       if (!freeze_topics) {
-        for (std::size_t k = 0; k < K; k++)
+        double A = 0.0;
+        for (std::size_t k = 0; k < K; k++) {
           sc.prob[k] = Cv_w[k] + static_cast<double>(eta_w[k]);
+          A += sc.prob[k];
+        }
         sc.alias.setup(sc.prob);
-      }
-      const AliasTable& tbl = freeze_topics ? frozen_alias[w] : sc.alias;
 
-      for (token_t i = begin; i < end; i++) {
-        const token_t tok = corpus.word_token(i);
-        for (std::size_t m = 0; m < mh_steps; m++) {
-          corpus.proposal(tok, m) =
-              static_cast<topic_t>(tbl.sample(rng.unif(), rng.unif()));
+        std::vector<topic_t>& urn = word_urn[c];
+        const std::size_t n_draws = (end - begin) * mh_steps;
+        if (urn.size() < n_draws) urn.resize(n_draws);
+
+        // One uniform per draw, as in draw_doc_proposals (see there for why
+        // floor() and not rng.below()).
+        const double inv_A = 1.0 / A;
+        std::size_t j = 0;
+        for (token_t i = begin; i < end; i++) {
+          const token_t tok = corpus.word_token(i);
+          for (std::size_t m = 0; m < mh_steps; m++, j++) {
+            const double u = rng.unif() * (A + static_cast<double>(j));
+            const topic_t kk =
+                (u < A) ? static_cast<topic_t>(sc.alias.sample(u * inv_A, rng.unif()))
+                        : urn[std::min(static_cast<std::size_t>(u - A), j - 1)];
+            urn[j] = kk;
+            corpus.proposal(tok, m) = kk;
+          }
+        }
+      } else {
+        const AliasTable& tbl = frozen_alias[w];
+        for (token_t i = begin; i < end; i++) {
+          const token_t tok = corpus.word_token(i);
+          for (std::size_t m = 0; m < mh_steps; m++) {
+            corpus.proposal(tok, m) =
+                static_cast<topic_t>(tbl.sample(rng.unif(), rng.unif()));
+          }
         }
       }
     }
@@ -819,8 +1178,30 @@ Rcpp::List fit_lda_warp(
   for (std::size_t i = 0; i < n_eval; i++)
     for (std::size_t r = 0; r < 3; r++) ll_out(r, i) = log_likelihood[i * 3 + r];
 
-  // eta is not modified by the sampler, so hand back the input rather than
-  // spending a K x V copy on it.
+  // eta is not modified unless it was estimated, so in the ordinary case hand
+  // back the input rather than spending a K x V copy on it. When it was
+  // estimated, return it in double precision -- eta_in times each row's factor
+  // -- not the float copy the sampler used (D5), so it reads like an input.
+  NumericMatrix eta_out;
+  if (!eta_was_estimated) {
+    eta_out = eta_in;
+  } else if (eta_is_scalar) {
+    eta_out = NumericMatrix(1, 1);
+    eta_out(0, 0) = eta_scalar_value;
+  } else {
+    eta_out = NumericMatrix(K, V);
+    const double* e = eta_in.begin();
+    double* o = eta_out.begin();
+    for (std::size_t v = 0; v < V; v++)
+      for (std::size_t k = 0; k < K; k++) o[v * K + k] = e[v * K + k] * eta_factor[k];
+    // Keep the input's labels: refit() relies on topic and word names.
+    if (eta_in.hasAttribute("dimnames")) eta_out.attr("dimnames") = eta_in.attr("dimnames");
+  }
+
+  const std::size_t n_trace = hyper_trace.size() / 3;
+  NumericMatrix trace_out(3, n_trace);
+  for (std::size_t i = 0; i < n_trace; i++)
+    for (std::size_t r = 0; r < 3; r++) trace_out(r, i) = hyper_trace[i * 3 + r];
 
   return Rcpp::List::create(
     _["Cd"]             = Cd_out,
@@ -830,6 +1211,8 @@ Rcpp::List fit_lda_warp(
     _["Cv_mean"]        = Cv_mean,
     _["log_likelihood"] = ll_out,
     _["alpha"]          = alpha,
-    _["eta"]            = eta_in
+    _["eta"]            = eta_out,
+    _["hyper_trace"]    = trace_out,
+    _["eta_at_bound"]   = eta_at_bound
   );
 }

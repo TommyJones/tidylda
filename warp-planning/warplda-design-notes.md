@@ -139,34 +139,63 @@ is fixed for the entire sampling run** — it is constructed once from the $t-1$
 posterior and never updated. So $\bar\eta_k$ is a $K$-vector computed once at
 initialization.
 
+**Corrected 2026-12-18 (D26, issue #85).** As first written, this derivation
+followed the warpLDA paper's Eq. (7) and text2vec's `LDA.hpp` in two ways, and
+both are wrong for sampling the collapsed posterior:
+
+1. The counts **included the token being resampled**. In every factor that does
+   not cancel, the token must be excluded: the "-1" below. Without it the chain
+   targets the paper's MCEM E-step, i.e. priors $oldsymbollpha+1$ and
+   $oldsymbol\eta+1$; $lpha_0$ came out 3-8% low.
+2. The proposals were **iid draws from the counts**. The cancellations below
+   hold exactly only for proposals drawn from a fixed auxiliary that the counts
+   parameterize, which, once the auxiliary is integrated out, are **Polya urns**,
+   not iid draws. With iid proposals $oldsymbol\eta$'s magnitude came out
+   about 10% high.
+
+The formulas below are corrected. Section "Exactness of the Corrected Sampler"
+gives the proof. In them, $C^{-}$ denotes counts with the token removed: for
+the token's current topic $k$, $C^{-}_k = C_k - 1$; for $k' \ne k$ the count
+is unchanged.
+
 ## Doc-proposal acceptance
 
 Propose $k'$ from $q_d(k) \propto C^d_{dk} + \alpha_k$. The document factor of
 $p$ is exactly $q_d$, so it cancels:
 
-$$\pi_d = \min\left(1,\; \frac{(C^v_{k'v} + \eta_{k'v})\,/\,(C_{k'} + \bar\eta_{k'})}{(C^v_{kv} + \eta_{kv})\,/\,(C_k + \bar\eta_k)}\right)$$
+$$\pi_d = \min\left(1,\; \frac{(C^v_{k'v} + \eta_{k'v})\,/\,(C_{k'} + \bar\eta_{k'})}{(C^v_{kv} - 1 + \eta_{kv})\,/\,(C_k - 1 + \bar\eta_k)}\right)$$
 
-This depends only on **word-side quantities**, all at the same $v$. Confirmed at
-`LDA.hpp:111-113` (symmetric-prior special case).
+This depends only on **word-side quantities**, all at the same $v$. `LDA.hpp:111-113`
+computes it without the "-1" (symmetric-prior special case); thu-ml's
+`warplda.cpp` includes it.
 
 ## Word-proposal acceptance
 
-Propose $k'$ from $q_w(k) \propto C^v_{kv} + \eta_{kv}$. Writing it out in full:
+Propose $k'$ from $q_w(k) \propto \psi_{kv}$, where
+$\psi_{\cdot v} \sim \text{Dir}(C^v_{\cdot v} + \boldsymbol\eta_{\cdot v})$ was
+drawn at the end of word $v$'s block and held fixed since (in practice: the
+Polya urn over $C^v_{\cdot v} + \boldsymbol\eta_{\cdot v}$). Given $\psi$ the
+target's word factor *is* $\psi_{kv}$ (see "Exactness"), so writing it out in
+full:
 
 $$\pi_w = \frac{p(k')}{p(k)}\cdot\frac{q_w(k)}{q_w(k')}
-= \underbrace{\frac{(C^d_{dk'}+\alpha_{k'})}{(C^d_{dk}+\alpha_k)}\cdot\frac{(C^v_{k'v}+\eta_{k'v})}{(C^v_{kv}+\eta_{kv})}\cdot\frac{(C_k+\bar\eta_k)}{(C_{k'}+\bar\eta_{k'})}}_{p(k')/p(k)}\cdot\underbrace{\frac{(C^v_{kv}+\eta_{kv})}{(C^v_{k'v}+\eta_{k'v})}}_{q_w(k)/q_w(k')}$$
+= \underbrace{\frac{(C^d_{dk'}+\alpha_{k'})}{(C^d_{dk}-1+\alpha_k)}\cdot\frac{\psi_{k'v}}{\psi_{kv}}\cdot\frac{(C_k-1+\bar\eta_k)}{(C_{k'}+\bar\eta_{k'})}}_{p(k')/p(k)}\cdot\underbrace{\frac{\psi_{kv}}{\psi_{k'v}}}_{q_w(k)/q_w(k')}$$
 
-The $(C^v + \eta)$ factors cancel **exactly**, leaving
+The $\psi$ factors cancel **exactly**, leaving
 
-$$\pi_w = \min\left(1,\; \frac{C^d_{dk'}+\alpha_{k'}}{C^d_{dk}+\alpha_k}\cdot\frac{C_k+\bar\eta_k}{C_{k'}+\bar\eta_{k'}}\right)$$
+$$\pi_w = \min\left(1,\; \frac{C^d_{dk'}+\alpha_{k'}}{C^d_{dk}-1+\alpha_k}\cdot\frac{C_k-1+\bar\eta_k}{C_{k'}+\bar\eta_{k'}}\right)$$
 
-which is exactly `LDA.hpp:164-166`. **No $v$-indexed quantity survives.**
+which is `LDA.hpp:164-166` with the "-1" added. **No $v$-indexed quantity survives.**
 $\eta_{kv}$ vanishes entirely; only the global $K$-vectors $C_k$ and
 $\bar\eta_k$ remain.
 
-**Nothing needs to be arranged for this to happen.** The cancellation is a free
-consequence of choosing $q_w$ to match the word factor of $p$. There is no
-implementation work here and no risk, provided $q_w$ is left alone.
+**What has to be arranged for this to happen** (corrected by D26). The
+cancellation needs $q_w$ to match the word factor of $p$ *given the auxiliary
+$\psi$*, and $\psi$ to be held fixed between the word pass that draws the
+proposals and the doc pass that resolves them. Drawing the proposals as the
+Polya urn does exactly that. The original wording here -- "nothing needs to
+be arranged", with iid draws from the counts -- was the second half of issue
+#85.
 
 The forward-looking warning: if $q_w$ is ever replaced with a cheaper
 approximation that does *not* exactly match the word factor — for instance one
@@ -224,6 +253,202 @@ division. At worst it is a wash.
 
 It is a silent correctness trap only in the sense that omitting it produces code
 that runs fine and samples from the wrong prior.
+
+**Amended by D26.** This mixture is now the *base* of the doc urn: draw $j$ of a
+document's proposals comes from it with probability
+$(L_d+\bar\alpha)/(L_d+\bar\alpha+j)$, and otherwise copies one of the $j$
+earlier proposals of the same document. Those sit contiguously in the token
+array, so the urn reads no memory the old draw did not already touch.
+
+---
+
+# Exactness of the Corrected Sampler
+
+Added 2026-12-18 with D26 (issue #85). This section shows that the doc and word
+passes -- with the self-excluded ratios above and Polya-urn proposals -- leave
+the collapsed posterior invariant. The one assumption is that $C_k$ is current
+when each token is resolved. The C_k snapshot (D12) relaxes it, as AD-LDA does.
+It is a proof sketch for the paper and has not been checked independently.
+The evidence is in roadmap §6.9.
+
+## What the warpLDA paper guarantees
+
+Chen et al. (VLDB 2016, §4.2) frame warpLDA as **Monte-Carlo EM for a MAP
+estimate** of $(\Theta, \Phi)$, not as a posterior sampler:
+
+- Their E-step target, Eq. (5), uses counts that include the token. They
+  reach it by substituting $\alpha = \alpha' - 1$.
+- The guarantees stated are:
+  - MCEM converges to a MAP solution;
+  - with counts held fixed, the MH chain converges to Eq. (5) as the
+    number of steps grows.
+- Agreement with collapsed Gibbs (§6.3) is shown only empirically, and the
+  paper concedes "bias induced by the finite-length MH chain".
+
+thu-ml's own code (`src/warplda.cpp`) subtracts the token in both phases. It
+still draws iid proposals from stale counts (its comment: "TODO this propose
+is incorrect!").
+
+## Setup
+
+Tokens $i$ have document $d(i)$ and word $v(i)$, and assignments
+$z \in [K]^N$. Notation:
+
+- priors: $\alpha_k > 0$ and $\eta_{kv} > 0$, with $\bar\alpha = \sum_k \alpha_k$,
+  $\bar\eta_k = \sum_v \eta_{kv}$ and $H_v = \sum_k \eta_{kv}$;
+- counts: $C^d_{dk}$, $C^v_{kv}$ and $C_k$, with fixed totals $L_d$ and $n_v$;
+- token sets: $T_d$ and $T_v$ are the tokens of document $d$ and of word $v$.
+
+Dropping every factor that is constant in $z$, the collapsed posterior is
+
+$$\pi(z) \;\propto\; \prod_{d,k}\Gamma(C^d_{dk}+\alpha_k)\;\prod_{k,v}\Gamma(C^v_{kv}+\eta_{kv})\;\prod_k \Gamma(C_k+\bar\eta_k)^{-1}.$$
+
+## The augmented target
+
+$$\Pi(z,\theta,\psi) \;=\; \pi(z)\;\prod_d \text{Dir}(\theta_d;\,C^d_{d\cdot}+\boldsymbol\alpha)\;\prod_v \text{Dir}(\psi_v;\,C^v_{\cdot v}+\boldsymbol\eta_{\cdot v})$$
+
+- Its $z$-marginal is $\pi$.
+- $\theta_d$ given $z$ is the true posterior of the document's topic
+  proportions.
+- $\psi_v$ is artificial. It is the word's distribution *over topics*:
+  normalized across $k$ for a fixed $v$, which is the transpose of $\phi$'s
+  normalization. That makes it local to one word, and that locality is what
+  fits the word pass.
+- The Dirichlet normalizers $\Gamma(L_d+\bar\alpha)$ and $\Gamma(n_v+H_v)$ do
+  not depend on $z$.
+- Each $\prod_k\Gamma(\cdot)^{-1}$ factor in the Dirichlet densities cancels
+  the matching Gamma factor in $\pi$.
+
+The single-site conditionals are:
+
+- **Doc block** ($\theta_d$ integrated out; $\psi$ and the other $\theta$ given):
+  $$p(z_i=k) \;\propto\; (C^{d-}_{dk}+\alpha_k)\;\psi_{kv}\;/\;(C^{-}_k+\bar\eta_k)$$
+- **Word block** ($\psi_v$ integrated out; $\theta$ and the other $\psi$ given):
+  $$p(z_i=k) \;\propto\; \theta_{dk}\;(C^{v-}_{kv}+\eta_{kv})\;/\;(C^{-}_k+\bar\eta_k)$$
+
+The doc block needs no word-topic counts, and the word block needs no
+doc-topic counts. This is warpLDA's locality, now attached to an exact target.
+
+## The reference sampler and its invariance
+
+The reference sampler $S$ holds $\theta$ and $\psi$ as explicit variables.
+
+**Doc pass.** For each document $d$:
+
+1. For each token $i$ of $d$, and each of the `mh_steps` proposals:
+   - draw $k' \sim \text{Cat}(\psi_{v(i)})$;
+   - accept with $\pi_w$ above.
+2. Draw $\theta_d \sim \text{Dir}(C^d_{d\cdot}+\boldsymbol\alpha)$.
+
+**Word pass.** The same, with the roles swapped:
+
+1. Propose from $\text{Cat}(\theta_{d(i)})$ and accept with $\pi_d$.
+2. Draw $\psi_v \sim \text{Dir}(C^v_{\cdot v}+\boldsymbol\eta_{\cdot v})$.
+
+In both passes, counts are current and are updated on every acceptance.
+
+**Lemma 1 (partially collapsed MH block).** Suppose a kernel on $x$ leaves
+$\Pi(x \mid r)$ invariant and **does not read $y$**. Following it with an
+exact draw $y' \sim \Pi(y \mid x', r)$ leaves $\Pi(x,y,r)$ invariant.
+
+*Proof.* If $(x,y,r) \sim \Pi$, then $(x',r) \sim \Pi(x,r)$, because the
+kernel ignores $y$. The exact draw of $y'$ then restores the joint.
+
+This is the condition of van Dyk & Park (2008) and van Dyk & Jiao (2015).
+
+**Proposition.** $S$ leaves $\Pi$ invariant, and therefore leaves $\pi$
+invariant.
+
+*Proof.* Apply Lemma 1 to each block:
+
+- **Doc block:** $x = z_{T_d}$ and $y = \theta_d$.
+  - The kernel reads $\psi$ and the counts, never $\theta_d$.
+  - Each accept/reject is an MH step with independence proposal
+    $\propto \psi_{\cdot v}$, targeting the doc-block conditional.
+  - Drawing a proposal early, as warpLDA does, does not change its law,
+    because it depends only on $\psi$.
+- **Word block:** the same, with $x = z_{T_v}$ and $y = \psi_v$.
+
+A composition of $\Pi$-invariant kernels is $\Pi$-invariant.
+
+## Integrating the auxiliaries out: the Polya urn
+
+**Lemma 2.** In $S$, $\psi_v$ affects the trajectory of $z$ only through the
+proposals it generates for the next doc pass:
+
+- $\pi_w$ does not contain $\psi$;
+- the word block for $v$ integrates $\psi_v$ out;
+- no other block reads $\psi_v$.
+
+The same holds for $\theta_d$. So each pair "draw $\psi_v$, then draw proposals
+iid from it" can be replaced by a single draw from the proposals' marginal law.
+That law is the Dirichlet-multinomial sequence, i.e. the Polya urn of
+Blackwell & MacQueen (1973):
+
+- with probability $A/(A+j)$, draw $j+1$ comes from the base;
+- otherwise it copies one of the $j$ earlier draws, chosen uniformly.
+
+| urn | base | $A$ | drawn after | base draw in the engine |
+|---|---|---|---|---|
+| word $v$ | $C^v_{\cdot v}+\boldsymbol\eta_{\cdot v}$ | $n_v + H_v$ | word $v$'s block | the per-word alias table |
+| doc $d$ | $C^d_{d\cdot}+\boldsymbol\alpha$ | $L_d+\bar\alpha$ | doc $d$'s block | random token, else the $\boldsymbol\alpha$ alias (D19) |
+
+**Theorem.** Assume fixed, positive $\boldsymbol\alpha$ and $\boldsymbol\eta$,
+and current $C_k$. Then the engine (both urns, self-excluded ratios) has $\pi$ as
+a stationary distribution. The chain on (assignments, proposals) is finite:
+
+- **Irreducible:** every topic has positive proposal probability and positive
+  acceptance probability.
+- **Aperiodic:** self-proposals occur with positive probability.
+
+Post-burnin count averages therefore converge to the posterior means.
+
+## Why the old proposals failed, and a trap
+
+**The old proposals.** Drawing iid from $C^v_{\cdot v}+\boldsymbol\eta_{\cdot v}$
+fixes $\psi_v$ at its conditional *mean* instead of drawing it. That is a
+different target, one in which a word's tokens lose their extra
+co-assignment. The urn's positive correlation between a word's proposals is
+exactly the marginal effect of a shared $\psi_v$.
+
+**The trap: instantiating $\phi$ (variant V4 in the experiments).** It is
+tempting to make $\phi$ itself explicit, with acceptance ratio $G_k/G_{k'}$,
+where $G_k$ is a topic's Gamma total. That target has $z$ dependent on $G$
+given $\phi$, so an MH step must treat $G$ as integrated out. But the step
+reads $G$, which violates Lemma 1. Exact Gibbs does not read $G$, which is why
+the scheme looks valid under Gibbs and fails under MH.
+
+## What the theorem does not cover
+
+1. **The C_k snapshot (D12).** Each pass reads $C_k$ as it stood when the pass
+   began. This is the same approximation as AD-LDA (Newman et al. 2009).
+   - Visible on toy corpora.
+   - Not visible at realistic scale.
+2. **`mh_steps` > 1.** The snapshot counts the token at its *original* topic,
+   so the "-1" on $C_k$ follows that topic, as in thu-ml. $C^d$ and $C^v$ are
+   current, so their "-1" follows the current topic.
+3. **Hyperparameter updates.** These change the target, so the theorem covers
+   only the post-burnin window, where updates stop (D22).
+   - After an $\boldsymbol\alpha$ update, the pending doc proposals are redrawn
+     from the doc urn under the new $\boldsymbol\alpha$ (D21).
+   - An $\boldsymbol\eta$ update needs nothing: the word pass integrates $\psi$
+     out and redraws it.
+4. **Frozen topics (`predict()`).** $\hat\beta$ plays the role of $\psi$, so the
+   word proposals stay iid from $\hat\beta$. The doc pass needs the "-1". The
+   word pass still resolves doc-urn proposals. There is no $C_k$ term, so the
+   path is exact even with threads.
+
+## Open before publication
+
+- Lemma 2 as a formal coupling: the process with the auxiliaries integrated
+  out is Markov, with the urn kernel.
+- Irreducibility written out for `mh_steps` > 1 and the doc urn's
+  random-token base.
+- Whether the $C_k$ snapshot error can be bounded, or removed by a further
+  augmentation: $\Gamma(C_k+\bar\eta_k)^{-1}$ remains in both conditionals.
+- The paper will contrast this with AliasLDA and LightLDA, which (on our
+  reading) correct stale proposals by evaluating the stored proposal
+  probability in the acceptance ratio. Check that against those papers first.
 
 ---
 

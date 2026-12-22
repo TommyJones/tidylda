@@ -12,12 +12,12 @@ tidylda(
   alpha = 0.1,
   eta = 0.05,
   optimize_alpha = FALSE,
-  calc_likelihood = TRUE,
+  calc_likelihood = 10,
   calc_r2 = FALSE,
   threads = 1,
   return_data = FALSE,
   verbose = TRUE,
-  likelihood_every = 10,
+  likelihood_every = NULL,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -51,8 +51,12 @@ This is the prior for words over topics.}
 \code{estimate_alpha = 1}, with a once-per-session warning. Use
 \code{estimate_alpha} instead. See 'details' below.}
 
-\item{calc_likelihood}{Logical. Do you want to calculate the log likelihood every iteration?
-Useful for assessing convergence. Defaults to \code{TRUE}.}
+\item{calc_likelihood}{Non-negative whole number: how often to record the
+log likelihood, useful for assessing convergence. A positive value
+\code{t} records it every \code{t} iterations and at the last one;
+\code{0} turns it off. Defaults to \code{10}. \code{TRUE} and
+\code{FALSE} still work and mean \code{10} and \code{0}. See
+'details' below.}
 
 \item{calc_r2}{Logical. Do you want to calculate R-squared after the model is trained?
 Defaults to \code{FALSE}. See \code{\link[tidylda]{calc_lda_r2}}.}
@@ -64,9 +68,10 @@ Defaults to \code{FALSE}. See \code{\link[tidylda]{calc_lda_r2}}.}
 \item{verbose}{Logical. Do you want to print a progress bar out to the console?
 Defaults to \code{TRUE}.}
 
-\item{likelihood_every}{Integer. Evaluate the log likelihood every n-th
-iteration. Defaults to 10. Ignored if \code{calc_likelihood = FALSE}.
-See 'details' below.}
+\item{likelihood_every}{Deprecated. Pass the rate to
+\code{calc_likelihood} instead. With \code{calc_likelihood = TRUE}
+it still sets the rate, with a once-per-session warning; combined
+with a numeric \code{calc_likelihood} it is an error.}
 
 \item{mh_steps}{Integer. Metropolis-Hastings proposals per token per pass.
 Defaults to 1. See 'details' below.}
@@ -164,7 +169,7 @@ Fitting uses **warpLDA** (Chen et al.,
   in a future release.
 
   \strong{Two log likelihood columns, and they answer different questions.}
-  When \code{calc_likelihood = TRUE}, the \code{log_likelihood} slot has a
+  When \code{calc_likelihood} is positive, the \code{log_likelihood} slot has a
   column of each.
 
   \code{log_likelihood} is \eqn{P(tokens | \theta, \beta)}: the probability
@@ -190,7 +195,7 @@ Fitting uses **warpLDA** (Chen et al.,
   iteration. This is not thinning: the chain advances every iteration and
   every post-burn-in iteration still contributes to the posterior means. Only
   these diagnostics, which feed nothing the sampler uses, are computed less
-  often. Pass \code{likelihood_every = 1} to recover a value per iteration.
+  often. Pass \code{calc_likelihood = 1} to recover a value per iteration.
   Both accept \code{eta} as a scalar, a vector, or a matrix, here and in
   \code{\link[tidylda]{refit.tidylda}} and
   \code{\link[tidylda]{predict.tidylda}}.

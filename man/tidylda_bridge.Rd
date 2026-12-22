@@ -18,7 +18,7 @@ tidylda_bridge(
   return_data,
   verbose,
   mc,
-  likelihood_every = 10,
+  likelihood_every = NULL,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -26,10 +26,10 @@ tidylda_bridge(
 )
 }
 \arguments{
-\item{likelihood_every}{integer. Evaluate the log likelihood every n-th
-iteration. Defaults to 10. The log likelihood costs
-\eqn{O(nnz \cdot K + VK)} and would otherwise dominate an
-\eqn{O(VK + N)} sampler. This is not thinning: the chain advances every
+\item{likelihood_every}{Deprecated; \code{NULL} unless set. See
+\code{\link[tidylda]{tidylda}}. The rate exists because the log
+likelihood costs \eqn{O(nnz \cdot K + VK)} and would otherwise dominate
+an \eqn{O(VK + N)} sampler. This is not thinning: the chain advances every
 iteration and every post-burn-in iteration still contributes to the count
 sums. Only the read-only diagnostic runs less often.}
 
@@ -46,7 +46,7 @@ Returns a \code{tidylda} S3 object as documented in \code{\link[tidylda]{new_tid
 \description{
 Takes in arguments from various \code{tidylda} S3 methods and fits the
   resulting topic model. Most arguments to this function are documented in
-  \code{\link[tidylda]{tidylda}}; the two below are specific to the warpLDA
-  engine and reach this function through \code{tidylda}'s \code{...}.
+  \code{\link[tidylda]{tidylda}}; those below are specific to the warpLDA
+  engine.
 }
 \keyword{internal}

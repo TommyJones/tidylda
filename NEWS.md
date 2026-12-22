@@ -43,6 +43,18 @@
     are given, `estimate_alpha` is used. `optimize_alpha` will be removed in a
     future release.
 
+* **`calc_likelihood` takes the rate, and `likelihood_every` is deprecated.**
+    In `tidylda()` and `refit()`, `calc_likelihood` is now a non-negative
+    whole number, like `estimate_alpha`: `t` records the log likelihood every
+    `t` iterations and at the last one, and `0` turns it off. The defaults are
+    unchanged: `10` in `tidylda()` and `0` in `refit()`. `TRUE` and `FALSE`
+    still work and mean `10` and `0`. `likelihood_every` still sets the rate
+    when `calc_likelihood` is `TRUE` or left at its default, with a
+    once-per-session warning, and is an error alongside a numeric
+    `calc_likelihood`. It will be removed in a future release. Models are
+    unchanged: the likelihood is a read-only diagnostic and does not affect
+    the chain.
+
 ## Bug fixes
 
 * **The sampler now draws from the LDA posterior (#85).** warpLDA as

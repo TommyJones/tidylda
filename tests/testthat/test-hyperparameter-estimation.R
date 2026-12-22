@@ -373,8 +373,7 @@ test_that("the engine's digamma and trigamma match R's", {
 
 test_that("the log joint stays a probability mass with estimated priors", {
   set.seed(13)
-  m <- fit_small(estimate_alpha = 2, estimate_eta = 2, calc_likelihood = TRUE,
-                 likelihood_every = 2)
+  m <- fit_small(estimate_alpha = 2, estimate_eta = 2, calc_likelihood = 2)
   expect_true(all(m$log_likelihood$log_joint < 0))
 })
 

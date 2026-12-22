@@ -15,7 +15,7 @@ run_reference_cases <- function() {
   for (thr in c(1, 4)) {
     set.seed(8675309)
     m <- tidylda(dtm, k = 5, iterations = 40, burnin = -1, threads = thr,
-                 verbose = FALSE, calc_likelihood = TRUE, likelihood_every = 5)
+                 verbose = FALSE, calc_likelihood = 5)
     out[[paste0("tidylda_noburn_t", thr)]] <- keep_slots(m)
 
     set.seed(8675309)

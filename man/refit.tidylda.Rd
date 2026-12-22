@@ -13,12 +13,11 @@
   additional_k = 0,
   additional_eta_sum = 250,
   optimize_alpha = FALSE,
-  calc_likelihood = FALSE,
+  calc_likelihood = 0,
   calc_r2 = FALSE,
   return_data = FALSE,
   threads = 1,
   verbose = TRUE,
-  likelihood_every = 10,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -47,8 +46,11 @@ Ignored if \code{additional_k} is 0. Defaults to 250.}
 \item{optimize_alpha}{Deprecated. \code{TRUE} is mapped to
 \code{estimate_alpha = 1}. See \code{\link[tidylda]{tidylda}}.}
 
-\item{calc_likelihood}{Logical. Do you want to calculate the log likelihood every iteration?
-Useful for assessing convergence. Defaults to \code{FALSE}.}
+\item{calc_likelihood}{Non-negative whole number: how often to record the
+log likelihood. \code{0}, the default, turns it off. \code{TRUE}
+and \code{FALSE} still work and mean \code{10} and \code{0}. The
+deprecated \code{likelihood_every} still works, as in
+\code{\link[tidylda]{tidylda}}.}
 
 \item{calc_r2}{Logical. Do you want to calculate R-squared after the model is trained?
 Defaults to \code{FALSE}.}
@@ -60,9 +62,6 @@ identical at any thread count; see \code{\link[tidylda]{tidylda}}.}
 
 \item{verbose}{Logical. Do you want to print a progress bar out to the console?
 Defaults to \code{TRUE}.}
-
-\item{likelihood_every}{Integer. Evaluate the log likelihood every n-th
-iteration. Defaults to 10. See \code{\link[tidylda]{tidylda}}.}
 
 \item{mh_steps}{Integer. Metropolis-Hastings proposals per token per pass.
 Defaults to 1. See \code{\link[tidylda]{tidylda}}.}

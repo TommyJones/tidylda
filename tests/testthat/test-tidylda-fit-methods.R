@@ -42,7 +42,7 @@ test_that("can fit lda models without error", {
     lda$log_likelihood, c("iteration", "log_likelihood", "log_joint")
   )
   
-  # The likelihood is evaluated every likelihood_every-th iteration (roadmap
+  # The likelihood is evaluated every calc_likelihood-th iteration (roadmap
   # D11), so the old assertion -- nrow == tail(iteration, 1) + 1 -- no longer
   # holds; it assumed every iteration is recorded. This is NOT thinning: the
   # chain advances every iteration and every post-burnin iteration still
@@ -62,8 +62,8 @@ test_that("can fit lda models without error", {
   # An interval of 1 records every iteration, recovering the old expectation.
   lda_every <- tidylda(
     data = d1, k = 4, iterations = 20, burnin = 10,
-    alpha = 0.1, eta = 0.05, calc_likelihood = TRUE,
-    verbose = FALSE, likelihood_every = 1
+    alpha = 0.1, eta = 0.05, calc_likelihood = 1,
+    verbose = FALSE
   )
   expect_equal(
     nrow(lda_every$log_likelihood),
@@ -342,4 +342,90 @@ test_that("parallelism works as expected", {
   
   expect_s3_class(lda, "tidylda")
   
+})
+
+test_that("calc_likelihood takes a rate, and likelihood_every is deprecated", {
+  fit <- function(...) {
+    set.seed(3)
+    tidylda(d1, k = 4, iterations = 20, burnin = 10, verbose = FALSE, ...)
+  }
+
+  # A whole number is the rate; the last iteration is always recorded.
+  expect_equal(fit(calc_likelihood = 5)$log_likelihood$iteration,
+               c(0, 5, 10, 15, 19))
+
+  # TRUE means 10, the old default rate, and is the same as the default.
+  default <- fit()
+  expect_equal(default$log_likelihood$iteration, c(0, 10, 19))
+  expect_identical(fit(calc_likelihood = TRUE)$log_likelihood,
+                   default$log_likelihood)
+  expect_identical(fit(calc_likelihood = 10)$log_likelihood,
+                   default$log_likelihood)
+
+  # 0 and FALSE turn it off.
+  expect_null(fit(calc_likelihood = 0)$log_likelihood)
+  expect_null(fit(calc_likelihood = FALSE)$log_likelihood)
+
+  # The likelihood is read-only: the chain does not depend on the rate.
+  expect_identical(fit(calc_likelihood = 0)$beta, default$beta)
+  expect_identical(fit(calc_likelihood = 1)$theta, default$theta)
+
+  # Invalid rates
+  expect_error(fit(calc_likelihood = -1), "non-negative whole number")
+  expect_error(fit(calc_likelihood = 2.5), "non-negative whole number")
+  expect_error(fit(calc_likelihood = "TRUE"), "non-negative whole number")
+  expect_error(fit(calc_likelihood = NA), "non-negative whole number")
+
+  # likelihood_every still works, with a warning. It warns once per session;
+  # make it warn every time here.
+  op <- options(rlib_warning_verbosity = "verbose")
+  on.exit(options(op), add = TRUE)
+
+  expect_warning(m <- fit(likelihood_every = 5), "deprecated")
+  expect_equal(m$log_likelihood$iteration, c(0, 5, 10, 15, 19))
+
+  expect_warning(m <- fit(calc_likelihood = TRUE, likelihood_every = 5),
+                 "calc_likelihood = 5")
+  expect_equal(m$log_likelihood$iteration, c(0, 5, 10, 15, 19))
+
+  expect_warning(m <- fit(calc_likelihood = FALSE, likelihood_every = 5),
+                 "deprecated")
+  expect_null(m$log_likelihood)
+
+  # As before the change, calc_likelihood says whether and likelihood_every
+  # says how often, so with both it is likelihood_every's rate.
+  expect_warning(m <- fit(calc_likelihood = 2, likelihood_every = 5),
+                 "deprecated")
+  expect_equal(m$log_likelihood$iteration, c(0, 5, 10, 15, 19))
+
+  expect_error(suppressWarnings(fit(likelihood_every = 0)),
+               "likelihood_every must be")
+})
+
+test_that("refit() takes a calc_likelihood rate and defaults to none", {
+  set.seed(4)
+  base <- tidylda(d1, k = 4, iterations = 20, verbose = FALSE)
+  d2 <- dtm[51:80, ]
+
+  refit_with <- function(...) {
+    set.seed(5)
+    refit(base, d2, iterations = 20, verbose = FALSE, ...)
+  }
+
+  expect_null(refit_with()$log_likelihood)
+  expect_equal(refit_with(calc_likelihood = 5)$log_likelihood$iteration,
+               c(0, 5, 10, 15, 19))
+
+  op <- options(rlib_warning_verbosity = "verbose")
+  on.exit(options(op), add = TRUE)
+
+  # Before the change, likelihood_every alone did nothing in refit(), whose
+  # calc_likelihood defaulted to FALSE. It still does nothing, now with a
+  # warning; with the likelihood on, it sets the rate.
+  expect_warning(m <- refit_with(likelihood_every = 5), "deprecated")
+  expect_null(m$log_likelihood)
+
+  expect_warning(m <- refit_with(calc_likelihood = TRUE, likelihood_every = 5),
+                 "deprecated")
+  expect_equal(m$log_likelihood$iteration, c(0, 5, 10, 15, 19))
 })

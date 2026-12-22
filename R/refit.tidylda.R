@@ -13,8 +13,11 @@
 #'        Ignored if \code{additional_k} is 0. Defaults to 250.
 #' @param optimize_alpha Deprecated. \code{TRUE} is mapped to
 #'        \code{estimate_alpha = 1}. See \code{\link[tidylda]{tidylda}}.
-#' @param calc_likelihood Logical. Do you want to calculate the log likelihood every iteration?
-#'        Useful for assessing convergence. Defaults to \code{FALSE}.
+#' @param calc_likelihood Non-negative whole number: how often to record the
+#'        log likelihood. \code{0}, the default, turns it off. \code{TRUE}
+#'        and \code{FALSE} still work and mean \code{10} and \code{0}. The
+#'        deprecated \code{likelihood_every} still works, as in
+#'        \code{\link[tidylda]{tidylda}}.
 #' @param calc_r2 Logical. Do you want to calculate R-squared after the model is trained?
 #'        Defaults to \code{FALSE}.
 #' @param return_data Logical. Do you want \code{new_data} returned as part of the model object?
@@ -22,8 +25,6 @@
 #'        identical at any thread count; see \code{\link[tidylda]{tidylda}}.
 #' @param verbose Logical. Do you want to print a progress bar out to the console?
 #'        Defaults to \code{TRUE}.
-#' @param likelihood_every Integer. Evaluate the log likelihood every n-th
-#'        iteration. Defaults to 10. See \code{\link[tidylda]{tidylda}}.
 #' @param mh_steps Integer. Metropolis-Hastings proposals per token per pass.
 #'        Defaults to 1. See \code{\link[tidylda]{tidylda}}.
 #' @param estimate_alpha Non-negative whole number. \code{0}, the default,
@@ -153,12 +154,11 @@ refit.tidylda <- function(
     additional_k = 0, 
     additional_eta_sum = 250,
     optimize_alpha = FALSE, 
-    calc_likelihood = FALSE,
+    calc_likelihood = 0,
     calc_r2 = FALSE, 
     return_data = FALSE,
     threads = 1,
     verbose = TRUE,
-    likelihood_every = 10,
     mh_steps = 1,
     estimate_alpha = 0,
     estimate_eta = 0,
@@ -167,6 +167,7 @@ refit.tidylda <- function(
   
   # first, get the call for reproducibility
   mc <- match.call()
+
   
   ### Check inputs are of correct dimensionality ----
 
@@ -175,6 +176,12 @@ refit.tidylda <- function(
   validate_estimate_rate(estimate_eta, "estimate_eta")
 
   estimate_alpha <- map_optimize_alpha(optimize_alpha, estimate_alpha)
+
+  # likelihood_every is deprecated and no longer an argument; old code that
+  # passes it arrives here in the dots.
+  likelihood_rate <- resolve_likelihood_rate(
+    calc_likelihood, list(...)[["likelihood_every"]]
+  )
 
   warn_estimate_rate(estimate_alpha, "estimate_alpha", iterations, burnin)
   warn_estimate_rate(estimate_eta, "estimate_eta", iterations, burnin)
@@ -249,9 +256,6 @@ refit.tidylda <- function(
     stop("calc_r2 must be logical")
   }
   
-  if (!is.logical(calc_likelihood)) {
-    stop("calc_likelihood must be logical")
-  }
   
   if (!is.logical(return_data)) {
     stop("return_data must be logical")
@@ -432,10 +436,10 @@ refit.tidylda <- function(
     eta_in = as.matrix(eta$eta), # 1 x 1 when scalar; the engine detects it (D20)
     iterations = iterations,
     burnin = burnin,
-    calc_likelihood = calc_likelihood,
+    calc_likelihood = likelihood_rate > 0,
     Beta_in = counts$beta_initial,
     freeze_topics = FALSE,
-    likelihood_every = as.integer(likelihood_every),
+    likelihood_every = max(likelihood_rate, 1L),
     mh_steps = as.integer(mh_steps),
     threads = as.integer(threads),
     verbose = verbose,
@@ -458,7 +462,7 @@ refit.tidylda <- function(
     eta = eta,
     estimate_alpha = estimate_alpha,
     calc_r2 = calc_r2,
-    calc_likelihood = calc_likelihood,
+    calc_likelihood = likelihood_rate > 0,
     call = mc, 
     threads = threads
   )

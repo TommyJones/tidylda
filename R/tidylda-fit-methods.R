@@ -20,17 +20,20 @@
 #' @param optimize_alpha Deprecated. \code{TRUE} is now mapped to
 #'        \code{estimate_alpha = 1}, with a once-per-session warning. Use
 #'        \code{estimate_alpha} instead. See 'details' below.
-#' @param calc_likelihood Logical. Do you want to calculate the log likelihood every iteration?
-#'        Useful for assessing convergence. Defaults to \code{TRUE}.
+#' @param calc_likelihood Non-negative whole number: how often to record the
+#'        log likelihood, useful for assessing convergence. A positive value
+#'        \code{t} records it every \code{t} iterations and at the last one;
+#'        \code{0} turns it off. Defaults to \code{10}. \code{TRUE} and
+#'        \code{FALSE} still work and mean \code{10} and \code{0}. The
+#'        deprecated \code{likelihood_every} is no longer an argument, but
+#'        passing it still works: when the likelihood is on, it sets how often,
+#'        with a once-per-session warning. See 'details' below.
 #' @param calc_r2 Logical. Do you want to calculate R-squared after the model is trained?
 #'        Defaults to \code{FALSE}. See \code{\link[tidylda]{calc_lda_r2}}.
 #' @param threads Number of parallel threads, defaults to 1. See Details, below.
 #' @param return_data Logical. Do you want \code{data} returned as part of the model object?
 #' @param verbose Logical. Do you want to print a progress bar out to the console?
 #'        Defaults to \code{TRUE}.
-#' @param likelihood_every Integer. Evaluate the log likelihood every n-th
-#'        iteration. Defaults to 10. Ignored if \code{calc_likelihood = FALSE}.
-#'        See 'details' below.
 #' @param mh_steps Integer. Metropolis-Hastings proposals per token per pass.
 #'        Defaults to 1. See 'details' below.
 #' @param estimate_alpha Non-negative whole number. \code{0}, the default,
@@ -116,7 +119,7 @@
 #'   in a future release.
 #'
 #'   \strong{Two log likelihood columns, and they answer different questions.}
-#'   When \code{calc_likelihood = TRUE}, the \code{log_likelihood} slot has a
+#'   When \code{calc_likelihood} is positive, the \code{log_likelihood} slot has a
 #'   column of each.
 #'
 #'   \code{log_likelihood} is \eqn{P(tokens | \theta, \beta)}: the probability
@@ -142,7 +145,7 @@
 #'   iteration. This is not thinning: the chain advances every iteration and
 #'   every post-burn-in iteration still contributes to the posterior means. Only
 #'   these diagnostics, which feed nothing the sampler uses, are computed less
-#'   often. Pass \code{likelihood_every = 1} to recover a value per iteration.
+#'   often. Pass \code{calc_likelihood = 1} to recover a value per iteration.
 #'   Both accept \code{eta} as a scalar, a vector, or a matrix, here and in
 #'   \code{\link[tidylda]{refit.tidylda}} and
 #'   \code{\link[tidylda]{predict.tidylda}}.
@@ -203,12 +206,11 @@ tidylda <- function(
   alpha = 0.1, 
   eta = 0.05,
   optimize_alpha = FALSE, 
-  calc_likelihood = TRUE,
+  calc_likelihood = 10,
   calc_r2 = FALSE, 
   threads = 1,
   return_data = FALSE,
   verbose = TRUE,
-  likelihood_every = 10,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -220,7 +222,6 @@ tidylda <- function(
 
   # first, get the call for reproducibility
   mc <- match.call()
-
 
   tidylda_bridge(
     data = data,
@@ -236,7 +237,6 @@ tidylda <- function(
     return_data = return_data,
     verbose = verbose,
     mc,
-    likelihood_every = likelihood_every,
     mh_steps = mh_steps,
     estimate_alpha = estimate_alpha,
     estimate_eta = estimate_eta,
@@ -250,14 +250,8 @@ tidylda <- function(
 #' @description
 #'   Takes in arguments from various \code{tidylda} S3 methods and fits the
 #'   resulting topic model. Most arguments to this function are documented in
-#'   \code{\link[tidylda]{tidylda}}; the two below are specific to the warpLDA
-#'   engine and reach this function through \code{tidylda}'s \code{...}.
-#' @param likelihood_every integer. Evaluate the log likelihood every n-th
-#'   iteration. Defaults to 10. The log likelihood costs
-#'   \eqn{O(nnz \cdot K + VK)} and would otherwise dominate an
-#'   \eqn{O(VK + N)} sampler. This is not thinning: the chain advances every
-#'   iteration and every post-burn-in iteration still contributes to the count
-#'   sums. Only the read-only diagnostic runs less often.
+#'   \code{\link[tidylda]{tidylda}}; those below are specific to the warpLDA
+#'   engine.
 #' @param mh_steps integer. Number of Metropolis-Hastings proposals made per
 #'   token per pass. Defaults to 1. Larger values mix further per iteration at
 #'   a cost of \code{mh_steps * 2} bytes per token.
@@ -278,7 +272,6 @@ tidylda_bridge <- function(
   return_data,
   verbose,
   mc,
-  likelihood_every = 10,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -293,6 +286,12 @@ tidylda_bridge <- function(
   validate_estimate_rate(estimate_eta, "estimate_eta")
 
   estimate_alpha <- map_optimize_alpha(optimize_alpha, estimate_alpha)
+
+  # likelihood_every is deprecated and no longer an argument; old code that
+  # passes it arrives here in the dots.
+  likelihood_rate <- resolve_likelihood_rate(
+    calc_likelihood, list(...)[["likelihood_every"]]
+  )
 
   warn_estimate_rate(estimate_alpha, "estimate_alpha", iterations, burnin)
   warn_estimate_rate(estimate_eta, "estimate_eta", iterations, burnin)
@@ -331,10 +330,6 @@ tidylda_bridge <- function(
 
   eta <- format_eta(eta = eta, k = k, Nv = ncol(dtm))
 
-  if (!is.numeric(likelihood_every) || length(likelihood_every) != 1 ||
-      likelihood_every < 1) {
-    stop("likelihood_every must be a single integer >= 1")
-  }
 
   if (!is.numeric(mh_steps) || length(mh_steps) != 1 || mh_steps < 1) {
     stop("mh_steps must be a single integer >= 1")
@@ -345,9 +340,6 @@ tidylda_bridge <- function(
     stop("calc_r2 must be logical")
   }
 
-  if (!is.logical(calc_likelihood)) {
-    stop("calc_likelihood must be logical")
-  }
 
   if (!is.logical(return_data)) {
     stop("return_data must be logical")
@@ -392,10 +384,10 @@ tidylda_bridge <- function(
     eta_in = as.matrix(eta$eta), # 1 x 1 when scalar; the engine detects it (D20)
     iterations = iterations,
     burnin = burnin,
-    calc_likelihood = calc_likelihood,
+    calc_likelihood = likelihood_rate > 0,
     Beta_in = counts$beta_initial,
     freeze_topics = FALSE,
-    likelihood_every = as.integer(likelihood_every),
+    likelihood_every = max(likelihood_rate, 1L),
     mh_steps = as.integer(mh_steps),
     threads = as.integer(threads),
     verbose = verbose,
@@ -415,7 +407,7 @@ tidylda_bridge <- function(
     eta = eta,
     estimate_alpha = estimate_alpha,
     calc_r2 = calc_r2,
-    calc_likelihood = calc_likelihood,
+    calc_likelihood = likelihood_rate > 0,
     call = mc,
     threads = threads
   )

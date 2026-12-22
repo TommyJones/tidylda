@@ -196,17 +196,26 @@ tidy.matrix <- function(x, matrix, log = FALSE, ...) {
 #'   pair, with one or more columns appended, depending on the value of \code{type}.
 #'   
 #'   If \code{type = 'prob'}, then one column per topic is appended. Its value
-#'   is P(topic | document, token).
+#'   is P(topic, token | document), the joint probability of the topic and the
+#'   token within the document. A row's values sum to the token's share of the
+#'   document, not to one.
 #'   
 #'   If \code{type = 'class'}, then the most-probable topic for each document-token
 #'   pair is returned. If multiple topics are equally probable, then the topic
 #'   with the smallest index is returned by default.
 #' @details 
-#'   The key statistic for \code{augment} is P(topic | document, token) =
-#'   P(topic | token) * P(token | document). P(topic | token) are the entries
+#'   The key statistic for \code{augment} is P(topic, token | document) =
+#'   P(topic | token) * P(token | document), which takes the topic to depend
+#'   on the document only through the token. P(topic | token) are the entries
 #'   of the 'lambda' matrix in the \code{\link[tidylda]{tidylda}} object passed
 #'   with \code{x}. P(token | document) is taken to be the frequency of each
 #'   token normalized within each document.
+#'
+#'   Summed over a document's distinct tokens, the \code{type = 'prob'} values
+#'   give P(topic | document) as \code{predict(method = "dot")} computes it,
+#'   when every token is in the model's vocabulary. If \code{data} has one row
+#'   per occurrence of a token, each of those rows carries the token's full
+#'   share of the document, so sum over distinct document-token pairs.
 #' @export
 augment.tidylda <- function(
   x,

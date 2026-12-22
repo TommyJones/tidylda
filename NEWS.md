@@ -88,6 +88,17 @@
     warpLDA's results are identical at any thread count, so neither applied.
     `tidylda()` dropped the same checks in 0.1.0; `refit()` had been missed.
 
+## Documentation
+
+* **`augment()`'s help page names its probabilities correctly.** With
+    `type = "prob"`, `augment()` returns P(topic | token) * P(token | document)
+    for each document-token pair. The help page called this
+    P(topic | document, token), but it is the joint probability
+    P(topic, token | document): a row sums to the token's share of the
+    document, not to one. The computation is unchanged. The help page now also
+    notes that summing the values over a document's distinct tokens gives
+    `predict(method = "dot")`.
+
 ## Performance
 
 * **`calc_prob_coherence()` takes one co-occurrence crossproduct instead of one

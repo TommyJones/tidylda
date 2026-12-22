@@ -17,7 +17,6 @@ tidylda(
   threads = 1,
   return_data = FALSE,
   verbose = TRUE,
-  likelihood_every = NULL,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -55,8 +54,10 @@ This is the prior for words over topics.}
 log likelihood, useful for assessing convergence. A positive value
 \code{t} records it every \code{t} iterations and at the last one;
 \code{0} turns it off. Defaults to \code{10}. \code{TRUE} and
-\code{FALSE} still work and mean \code{10} and \code{0}. See
-'details' below.}
+\code{FALSE} still work and mean \code{10} and \code{0}. The
+deprecated \code{likelihood_every} is no longer an argument, but
+passing it still works: when the likelihood is on, it sets how often,
+with a once-per-session warning. See 'details' below.}
 
 \item{calc_r2}{Logical. Do you want to calculate R-squared after the model is trained?
 Defaults to \code{FALSE}. See \code{\link[tidylda]{calc_lda_r2}}.}
@@ -67,11 +68,6 @@ Defaults to \code{FALSE}. See \code{\link[tidylda]{calc_lda_r2}}.}
 
 \item{verbose}{Logical. Do you want to print a progress bar out to the console?
 Defaults to \code{TRUE}.}
-
-\item{likelihood_every}{Deprecated. Pass the rate to
-\code{calc_likelihood} instead. With \code{calc_likelihood = TRUE}
-it still sets the rate, with a once-per-session warning; combined
-with a numeric \code{calc_likelihood} it is an error.}
 
 \item{mh_steps}{Integer. Metropolis-Hastings proposals per token per pass.
 Defaults to 1. See 'details' below.}

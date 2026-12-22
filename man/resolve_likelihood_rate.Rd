@@ -9,7 +9,8 @@ resolve_likelihood_rate(calc_likelihood, likelihood_every = NULL)
 \arguments{
 \item{calc_likelihood}{logical or a non-negative whole number}
 
-\item{likelihood_every}{\code{NULL}, or the deprecated integer >= 1}
+\item{likelihood_every}{\code{NULL}, or the deprecated integer >= 1 found in
+\code{...}}
 }
 \value{
 An integer: 0 for no likelihood, otherwise the rate
@@ -17,10 +18,10 @@ An integer: 0 for no likelihood, otherwise the rate
 \description{
 \code{calc_likelihood} takes \code{TRUE}, \code{FALSE}, or a
   non-negative whole number: how often to record the log likelihood.
-  \code{TRUE} means every 10 iterations, the default cadence before
-  \code{likelihood_every} was deprecated, and \code{FALSE} means never.
-  \code{likelihood_every} is still honored with a logical
-  \code{calc_likelihood}, with a once-per-session warning, and is an error
-  with a numeric one, since the two would disagree.
+  \code{TRUE} means every 10 iterations and \code{FALSE} means never.
+
+  \code{likelihood_every} is no longer an argument, but code that passes it
+  reaches here through \code{...}. It keeps its old meaning, with a
+  once-per-session warning: when the likelihood is on, it sets how often.
 }
 \keyword{internal}

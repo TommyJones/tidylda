@@ -15,7 +15,8 @@
 #'        \code{estimate_alpha = 1}. See \code{\link[tidylda]{tidylda}}.
 #' @param calc_likelihood Non-negative whole number: how often to record the
 #'        log likelihood. \code{0}, the default, turns it off. \code{TRUE}
-#'        and \code{FALSE} still work and mean \code{10} and \code{0}. See
+#'        and \code{FALSE} still work and mean \code{10} and \code{0}. The
+#'        deprecated \code{likelihood_every} still works, as in
 #'        \code{\link[tidylda]{tidylda}}.
 #' @param calc_r2 Logical. Do you want to calculate R-squared after the model is trained?
 #'        Defaults to \code{FALSE}.
@@ -24,8 +25,6 @@
 #'        identical at any thread count; see \code{\link[tidylda]{tidylda}}.
 #' @param verbose Logical. Do you want to print a progress bar out to the console?
 #'        Defaults to \code{TRUE}.
-#' @param likelihood_every Deprecated. Pass the rate to
-#'        \code{calc_likelihood} instead. See \code{\link[tidylda]{tidylda}}.
 #' @param mh_steps Integer. Metropolis-Hastings proposals per token per pass.
 #'        Defaults to 1. See \code{\link[tidylda]{tidylda}}.
 #' @param estimate_alpha Non-negative whole number. \code{0}, the default,
@@ -160,7 +159,6 @@ refit.tidylda <- function(
     return_data = FALSE,
     threads = 1,
     verbose = TRUE,
-    likelihood_every = NULL,
     mh_steps = 1,
     estimate_alpha = 0,
     estimate_eta = 0,
@@ -170,11 +168,6 @@ refit.tidylda <- function(
   # first, get the call for reproducibility
   mc <- match.call()
 
-  # Code written before calc_likelihood took a rate may set only the
-  # deprecated likelihood_every. calc_likelihood's old default was FALSE.
-  if (missing(calc_likelihood) && !is.null(likelihood_every)) {
-    calc_likelihood <- FALSE
-  }
   
   ### Check inputs are of correct dimensionality ----
 
@@ -184,7 +177,11 @@ refit.tidylda <- function(
 
   estimate_alpha <- map_optimize_alpha(optimize_alpha, estimate_alpha)
 
-  likelihood_rate <- resolve_likelihood_rate(calc_likelihood, likelihood_every)
+  # likelihood_every is deprecated and no longer an argument; old code that
+  # passes it arrives here in the dots.
+  likelihood_rate <- resolve_likelihood_rate(
+    calc_likelihood, list(...)[["likelihood_every"]]
+  )
 
   warn_estimate_rate(estimate_alpha, "estimate_alpha", iterations, burnin)
   warn_estimate_rate(estimate_eta, "estimate_eta", iterations, burnin)

@@ -18,7 +18,6 @@
   return_data = FALSE,
   threads = 1,
   verbose = TRUE,
-  likelihood_every = NULL,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -49,7 +48,8 @@ Ignored if \code{additional_k} is 0. Defaults to 250.}
 
 \item{calc_likelihood}{Non-negative whole number: how often to record the
 log likelihood. \code{0}, the default, turns it off. \code{TRUE}
-and \code{FALSE} still work and mean \code{10} and \code{0}. See
+and \code{FALSE} still work and mean \code{10} and \code{0}. The
+deprecated \code{likelihood_every} still works, as in
 \code{\link[tidylda]{tidylda}}.}
 
 \item{calc_r2}{Logical. Do you want to calculate R-squared after the model is trained?
@@ -62,9 +62,6 @@ identical at any thread count; see \code{\link[tidylda]{tidylda}}.}
 
 \item{verbose}{Logical. Do you want to print a progress bar out to the console?
 Defaults to \code{TRUE}.}
-
-\item{likelihood_every}{Deprecated. Pass the rate to
-\code{calc_likelihood} instead. See \code{\link[tidylda]{tidylda}}.}
 
 \item{mh_steps}{Integer. Metropolis-Hastings proposals per token per pass.
 Defaults to 1. See \code{\link[tidylda]{tidylda}}.}

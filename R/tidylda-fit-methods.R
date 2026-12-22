@@ -24,18 +24,16 @@
 #'        log likelihood, useful for assessing convergence. A positive value
 #'        \code{t} records it every \code{t} iterations and at the last one;
 #'        \code{0} turns it off. Defaults to \code{10}. \code{TRUE} and
-#'        \code{FALSE} still work and mean \code{10} and \code{0}. See
-#'        'details' below.
+#'        \code{FALSE} still work and mean \code{10} and \code{0}. The
+#'        deprecated \code{likelihood_every} is no longer an argument, but
+#'        passing it still works: when the likelihood is on, it sets how often,
+#'        with a once-per-session warning. See 'details' below.
 #' @param calc_r2 Logical. Do you want to calculate R-squared after the model is trained?
 #'        Defaults to \code{FALSE}. See \code{\link[tidylda]{calc_lda_r2}}.
 #' @param threads Number of parallel threads, defaults to 1. See Details, below.
 #' @param return_data Logical. Do you want \code{data} returned as part of the model object?
 #' @param verbose Logical. Do you want to print a progress bar out to the console?
 #'        Defaults to \code{TRUE}.
-#' @param likelihood_every Deprecated. Pass the rate to
-#'        \code{calc_likelihood} instead. With \code{calc_likelihood = TRUE}
-#'        it still sets the rate, with a once-per-session warning; combined
-#'        with a numeric \code{calc_likelihood} it is an error.
 #' @param mh_steps Integer. Metropolis-Hastings proposals per token per pass.
 #'        Defaults to 1. See 'details' below.
 #' @param estimate_alpha Non-negative whole number. \code{0}, the default,
@@ -213,7 +211,6 @@ tidylda <- function(
   threads = 1,
   return_data = FALSE,
   verbose = TRUE,
-  likelihood_every = NULL,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -225,12 +222,6 @@ tidylda <- function(
 
   # first, get the call for reproducibility
   mc <- match.call()
-
-  # Code written before calc_likelihood took a rate may set only the
-  # deprecated likelihood_every. calc_likelihood's old default was TRUE.
-  if (missing(calc_likelihood) && !is.null(likelihood_every)) {
-    calc_likelihood <- TRUE
-  }
 
   tidylda_bridge(
     data = data,
@@ -246,7 +237,6 @@ tidylda <- function(
     return_data = return_data,
     verbose = verbose,
     mc,
-    likelihood_every = likelihood_every,
     mh_steps = mh_steps,
     estimate_alpha = estimate_alpha,
     estimate_eta = estimate_eta,
@@ -262,12 +252,6 @@ tidylda <- function(
 #'   resulting topic model. Most arguments to this function are documented in
 #'   \code{\link[tidylda]{tidylda}}; those below are specific to the warpLDA
 #'   engine.
-#' @param likelihood_every Deprecated; \code{NULL} unless set. See
-#'   \code{\link[tidylda]{tidylda}}. The rate exists because the log
-#'   likelihood costs \eqn{O(nnz \cdot K + VK)} and would otherwise dominate
-#'   an \eqn{O(VK + N)} sampler. This is not thinning: the chain advances every
-#'   iteration and every post-burn-in iteration still contributes to the count
-#'   sums. Only the read-only diagnostic runs less often.
 #' @param mh_steps integer. Number of Metropolis-Hastings proposals made per
 #'   token per pass. Defaults to 1. Larger values mix further per iteration at
 #'   a cost of \code{mh_steps * 2} bytes per token.
@@ -288,7 +272,6 @@ tidylda_bridge <- function(
   return_data,
   verbose,
   mc,
-  likelihood_every = NULL,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -304,7 +287,11 @@ tidylda_bridge <- function(
 
   estimate_alpha <- map_optimize_alpha(optimize_alpha, estimate_alpha)
 
-  likelihood_rate <- resolve_likelihood_rate(calc_likelihood, likelihood_every)
+  # likelihood_every is deprecated and no longer an argument; old code that
+  # passes it arrives here in the dots.
+  likelihood_rate <- resolve_likelihood_rate(
+    calc_likelihood, list(...)[["likelihood_every"]]
+  )
 
   warn_estimate_rate(estimate_alpha, "estimate_alpha", iterations, burnin)
   warn_estimate_rate(estimate_eta, "estimate_eta", iterations, burnin)

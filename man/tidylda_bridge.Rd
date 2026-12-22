@@ -18,7 +18,6 @@ tidylda_bridge(
   return_data,
   verbose,
   mc,
-  likelihood_every = NULL,
   mh_steps = 1,
   estimate_alpha = 0,
   estimate_eta = 0,
@@ -26,13 +25,6 @@ tidylda_bridge(
 )
 }
 \arguments{
-\item{likelihood_every}{Deprecated; \code{NULL} unless set. See
-\code{\link[tidylda]{tidylda}}. The rate exists because the log
-likelihood costs \eqn{O(nnz \cdot K + VK)} and would otherwise dominate
-an \eqn{O(VK + N)} sampler. This is not thinning: the chain advances every
-iteration and every post-burn-in iteration still contributes to the count
-sums. Only the read-only diagnostic runs less often.}
-
 \item{mh_steps}{integer. Number of Metropolis-Hastings proposals made per
 token per pass. Defaults to 1. Larger values mix further per iteration at
 a cost of \code{mh_steps * 2} bytes per token.}

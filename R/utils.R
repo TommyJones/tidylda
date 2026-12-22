@@ -747,13 +747,14 @@ map_optimize_alpha <- function(optimize_alpha, estimate_alpha) {
 #' @keywords internal
 #' @description \code{calc_likelihood} takes \code{TRUE}, \code{FALSE}, or a
 #'   non-negative whole number: how often to record the log likelihood.
-#'   \code{TRUE} means every 10 iterations, the default cadence before
-#'   \code{likelihood_every} was deprecated, and \code{FALSE} means never.
-#'   \code{likelihood_every} is still honored with a logical
-#'   \code{calc_likelihood}, with a once-per-session warning, and is an error
-#'   with a numeric one, since the two would disagree.
+#'   \code{TRUE} means every 10 iterations and \code{FALSE} means never.
+#'
+#'   \code{likelihood_every} is no longer an argument, but code that passes it
+#'   reaches here through \code{...}. It keeps its old meaning, with a
+#'   once-per-session warning: when the likelihood is on, it sets how often.
 #' @param calc_likelihood logical or a non-negative whole number
-#' @param likelihood_every \code{NULL}, or the deprecated integer >= 1
+#' @param likelihood_every \code{NULL}, or the deprecated integer >= 1 found in
+#'   \code{...}
 #' @return An integer: 0 for no likelihood, otherwise the rate
 resolve_likelihood_rate <- function(calc_likelihood, likelihood_every = NULL) {
   is_flag <- is.logical(calc_likelihood) && length(calc_likelihood) == 1 &&
@@ -770,40 +771,29 @@ resolve_likelihood_rate <- function(calc_likelihood, likelihood_every = NULL) {
     )
   }
 
-  if (!is.null(likelihood_every)) {
-    if (!is.numeric(likelihood_every) || length(likelihood_every) != 1 ||
-        is.na(likelihood_every) || likelihood_every < 1) {
-      stop("likelihood_every must be a single integer >= 1")
-    }
+  rate <- if (is_flag) 10L * calc_likelihood else calc_likelihood
 
-    if (is_rate) {
-      stop(
-        "likelihood_every is deprecated and cannot be combined with a ",
-        "numeric calc_likelihood.\n",
-        "  Use calc_likelihood alone, for example calc_likelihood = ",
-        floor(likelihood_every), "."
-      )
-    }
-
-    rlang::warn(
-      paste0(
-        "likelihood_every is deprecated; pass the rate to calc_likelihood ",
-        "instead,\n",
-        "  for example calc_likelihood = ", floor(likelihood_every),
-        ". likelihood_every will be removed in a future release."
-      ),
-      .frequency = "once",
-      .frequency_id = "tidylda_likelihood_every"
-    )
-
-    return(if (calc_likelihood) as.integer(floor(likelihood_every)) else 0L)
+  if (is.null(likelihood_every)) {
+    return(as.integer(rate))
   }
 
-  if (is_flag) {
-    return(if (calc_likelihood) 10L else 0L)
+  if (!is.numeric(likelihood_every) || length(likelihood_every) != 1 ||
+      is.na(likelihood_every) || likelihood_every < 1) {
+    stop("likelihood_every must be a single integer >= 1")
   }
 
-  as.integer(calc_likelihood)
+  rlang::warn(
+    paste0(
+      "likelihood_every is deprecated; pass the rate to calc_likelihood ",
+      "instead,\n",
+      "  for example calc_likelihood = ", floor(likelihood_every),
+      ". likelihood_every will be removed in a future release."
+    ),
+    .frequency = "once",
+    .frequency_id = "tidylda_likelihood_every"
+  )
+
+  if (rate > 0) as.integer(floor(likelihood_every)) else 0L
 }
 
 #' Construct a new object of class \code{tidylda}

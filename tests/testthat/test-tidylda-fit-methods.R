@@ -392,9 +392,13 @@ test_that("calc_likelihood takes a rate, and likelihood_every is deprecated", {
                  "deprecated")
   expect_null(m$log_likelihood)
 
-  expect_error(fit(calc_likelihood = 5, likelihood_every = 5),
-               "cannot be combined")
-  expect_error(fit(calc_likelihood = TRUE, likelihood_every = 0),
+  # As before the change, calc_likelihood says whether and likelihood_every
+  # says how often, so with both it is likelihood_every's rate.
+  expect_warning(m <- fit(calc_likelihood = 2, likelihood_every = 5),
+                 "deprecated")
+  expect_equal(m$log_likelihood$iteration, c(0, 5, 10, 15, 19))
+
+  expect_error(suppressWarnings(fit(likelihood_every = 0)),
                "likelihood_every must be")
 })
 
@@ -417,7 +421,11 @@ test_that("refit() takes a calc_likelihood rate and defaults to none", {
 
   # Before the change, likelihood_every alone did nothing in refit(), whose
   # calc_likelihood defaulted to FALSE. It still does nothing, now with a
-  # warning.
+  # warning; with the likelihood on, it sets the rate.
   expect_warning(m <- refit_with(likelihood_every = 5), "deprecated")
   expect_null(m$log_likelihood)
+
+  expect_warning(m <- refit_with(calc_likelihood = TRUE, likelihood_every = 5),
+                 "deprecated")
+  expect_equal(m$log_likelihood$iteration, c(0, 5, 10, 15, 19))
 })

@@ -7,13 +7,14 @@
 validate_estimate_rate(x, name)
 }
 \arguments{
-\item{x}{the value supplied}
+\item{x}{the value supplied: a rate, or (EXPERIMENTAL, decision D27)
+\code{c(rate, delay)}}
 
 \item{name}{the argument's name, for the message}
 }
 \value{
-\code{x}, invisibly, if it is a single finite non-negative whole
-  number; otherwise an error.
+\code{x}, invisibly, if it is one or two finite non-negative whole
+  numbers; otherwise an error.
 }
 \description{
 Checks \code{estimate_alpha} or \code{estimate_eta}. Pure and

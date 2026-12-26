@@ -643,18 +643,20 @@ counts_cv <- function(object) {
 #' @keywords internal
 #' @description Checks \code{estimate_alpha} or \code{estimate_eta}. Pure and
 #'   cheap, so it runs before the DTM is converted or anything is initialized.
-#' @param x the value supplied
+#' @param x the value supplied: a rate, or (EXPERIMENTAL, decision D27)
+#'   \code{c(rate, delay)}
 #' @param name the argument's name, for the message
-#' @return \code{x}, invisibly, if it is a single finite non-negative whole
-#'   number; otherwise an error.
+#' @return \code{x}, invisibly, if it is one or two finite non-negative whole
+#'   numbers; otherwise an error.
 validate_estimate_rate <- function(x, name) {
-  ok <- is.numeric(x) && length(x) == 1 && !is.na(x) && is.finite(x) &&
-    x >= 0 && x == floor(x)
+  ok <- is.numeric(x) && length(x) %in% 1:2 && all(is.finite(x)) &&
+    all(x >= 0) && all(x == floor(x))
 
   if (!ok) {
     stop(
       name, " must be a single non-negative whole number: 0 to turn ",
-      "estimation off, or t > 0 to update every t iterations.",
+      "estimation off, or t > 0 to update every t iterations. It can also be ",
+      "two such numbers, c(t, delay), to skip updates through iteration delay.",
       call. = FALSE
     )
   }
@@ -662,31 +664,60 @@ validate_estimate_rate <- function(x, name) {
   invisible(x)
 }
 
-#' Warn when an estimation rate can never trigger
+#' Split a validated estimation rate into its rate and its delay
 #' @keywords internal
-#' @description Updates run at iterations t, 2t, ... and stop at \code{burnin}
-#'   when \code{burnin > -1}, so a rate beyond that limit does nothing.
-#' @param x a validated rate
-#' @param name the argument's name, for the message
+#' @description EXPERIMENTAL (decision D27). \code{estimate_alpha} and
+#'   \code{estimate_eta} may be \code{c(rate, delay)}. Updates at iterations up
+#'   to and including \code{delay} are skipped; the rest still fall on multiples
+#'   of \code{rate}. A single number has a delay of 0.
+#' @param x a validated rate, length one or two
+#' @return a list with \code{rate} and \code{delay}, each a single number.
+split_estimate_rate <- function(x) {
+  list(
+    rate = x[[1]],
+    # No run is longer than this, and as.integer() would turn more into NA.
+    delay = if (length(x) == 2) min(x[[2]], .Machine$integer.max) else 0
+  )
+}
+
+#' Warn when hyperparameter estimation can never trigger
+#' @keywords internal
+#' @description Updates run at the multiples of the rate that are past the delay,
+#'   and stop at \code{burnin} when \code{burnin > -1}. A prior whose first
+#'   update would fall beyond that limit is never estimated. Gives one warning,
+#'   however many priors that applies to.
+#' @param rates,delays named lists or vectors of validated rates and their
+#'   delays, in the same order. The names are the arguments' names, for the
+#'   message.
 #' @param iterations,burnin as passed to the fitting function
 #' @return \code{NULL}, invisibly.
-warn_estimate_rate <- function(x, name, iterations, burnin) {
-  if (x == 0 || !is.numeric(iterations) || length(iterations) != 1) {
+warn_estimate_rate <- function(rates, delays, iterations, burnin) {
+  if (!is.numeric(iterations) || length(iterations) != 1) {
     return(invisible(NULL))
   }
 
-  limit <- if (is.numeric(burnin) && length(burnin) == 1 && burnin > -1) {
-    burnin
-  } else {
-    iterations
-  }
+  has_burnin <- is.numeric(burnin) && length(burnin) == 1 && burnin > -1
+  limit <- if (has_burnin) burnin else iterations
 
-  if (x > limit) {
+  rates <- unlist(rates)
+  delays <- unlist(delays)
+  first <- rates * (floor(delays / rates) + 1) # NaN where the rate is 0
+  never <- rates > 0 & first > limit
+
+  if (any(never)) {
+    settings <- ifelse(
+      delays[never] > 0,
+      paste0("c(", rates[never], ", ", delays[never], ")"),
+      rates[never]
+    )
     warning(
-      name, " = ", x, " is greater than ",
-      if (identical(limit, burnin)) "burnin" else "iterations", " (", limit,
-      "), so no update will run. Updates happen at iterations ", name,
-      ", 2 * ", name, ", ... and stop at burnin when burnin > -1.",
+      paste0(
+        names(rates)[never], " = ", settings, " first updates at iteration ",
+        first[never], collapse = " and "
+      ),
+      ", which is greater than ", if (has_burnin) "burnin" else "iterations",
+      " (", limit, "), so no update will run. Updates happen at multiples of ",
+      "the rate, after any delay, and stop at burnin when burnin > -1.",
       call. = FALSE
     )
   }
@@ -814,6 +845,9 @@ resolve_likelihood_rate <- function(calc_likelihood, likelihood_every = NULL) {
 #' @param estimate_alpha the rate at which \code{alpha} was re-estimated; any
 #'   value above 0 means \code{alpha} is returned as a named vector. If
 #'   \code{is_prediction = TRUE}, this argument is ignored.
+#' @param estimate_delay named integer vector of the delays, in iterations, for
+#'   the priors that were estimated, or \code{NULL} if none were. Stored on the
+#'   model as is. EXPERIMENTAL (decision D27).
 #' @param calc_r2 did the user want to calculate R-squared when calculating the
 #'   the model? If \code{is_prediction = TRUE}, this argument is ignored.
 #' @param calc_likelihood did you calculate the log likelihood when making a call
@@ -849,6 +883,11 @@ resolve_likelihood_rate <- function(calc_likelihood, likelihood_every = NULL) {
 #'     of \code{alpha}) and \code{eta_magnitude} (the mean row sum of
 #'     \code{eta} over the topics whose magnitude is estimated, or over all
 #'     topics when it is not). \code{NULL} when no estimation was requested.
+#'
+#'   \code{estimate_delay} is a named integer vector, with an entry
+#'     (\code{alpha}, \code{eta}) for each prior that was set to be estimated:
+#'     the iterations its updates were held back. \code{NULL} when no estimation
+#'     was requested. EXPERIMENTAL (decision D27).
 #'
 #'   \code{counts} is a list of two matrices holding the token-topic counts the
 #'     sampler ended on. \code{Cd} is a dense matrix of documents by topics.
@@ -904,6 +943,7 @@ new_tidylda <- function(
   alpha = NULL, 
   eta = NULL,
   estimate_alpha = 0,
+  estimate_delay = NULL,
   calc_r2 = NULL,
   calc_likelihood = NULL, 
   call = NULL,
@@ -1116,6 +1156,10 @@ new_tidylda <- function(
         eta_magnitude = trace[3, ]
       ))
     }
+
+    # Recorded even when it is 0 or left no update to run, so that a saved model
+    # shows how it was made. Assigning NULL adds no slot.
+    result$estimate_delay <- estimate_delay
 
     if (isTRUE(lda$eta_at_bound)) {
       warning(

@@ -175,6 +175,13 @@ refit.tidylda <- function(
   validate_estimate_rate(estimate_alpha, "estimate_alpha")
   validate_estimate_rate(estimate_eta, "estimate_eta")
 
+  # Either may be c(rate, delay) (experimental, D27). From here on the rates are
+  # single numbers, as they are for everything downstream.
+  alpha_delay <- split_estimate_rate(estimate_alpha)$delay
+  estimate_alpha <- split_estimate_rate(estimate_alpha)$rate
+  eta_delay <- split_estimate_rate(estimate_eta)$delay
+  estimate_eta <- split_estimate_rate(estimate_eta)$rate
+
   estimate_alpha <- map_optimize_alpha(optimize_alpha, estimate_alpha)
 
   # likelihood_every is deprecated and no longer an argument; old code that
@@ -182,9 +189,6 @@ refit.tidylda <- function(
   likelihood_rate <- resolve_likelihood_rate(
     calc_likelihood, list(...)[["likelihood_every"]]
   )
-
-  warn_estimate_rate(estimate_alpha, "estimate_alpha", iterations, burnin)
-  warn_estimate_rate(estimate_eta, "estimate_eta", iterations, burnin)
 
   # Only topics added by additional_k have their eta magnitude estimated (the
   # transferred topics' magnitude encodes prior_weight). With none added, the
@@ -199,6 +203,14 @@ refit.tidylda <- function(
     )
     estimate_eta <- 0
   }
+
+  # After the check above, so an eta that is off for that reason warns once.
+  warn_estimate_rate(
+    rates = list(estimate_alpha = estimate_alpha, estimate_eta = estimate_eta),
+    delays = list(estimate_alpha = alpha_delay, estimate_eta = eta_delay),
+    iterations = iterations,
+    burnin = burnin
+  )
   
   # iterations and burnin acceptable?
   if (burnin >= iterations) {
@@ -449,7 +461,9 @@ refit.tidylda <- function(
     eta_estimate_topics = c(
       rep(FALSE, nrow(beta_initial) - additional_k),
       rep(TRUE, additional_k)
-    )
+    ),
+    alpha_delay = as.integer(alpha_delay),
+    eta_delay = as.integer(eta_delay)
   )
   
   ### Format output correctly ----
@@ -461,6 +475,10 @@ refit.tidylda <- function(
     alpha = alpha, 
     eta = eta,
     estimate_alpha = estimate_alpha,
+    estimate_delay = c(
+      alpha = if (estimate_alpha > 0) as.integer(alpha_delay),
+      eta = if (estimate_eta > 0) as.integer(eta_delay)
+    ),
     calc_r2 = calc_r2,
     calc_likelihood = likelihood_rate > 0,
     call = mc, 

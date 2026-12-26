@@ -285,6 +285,13 @@ tidylda_bridge <- function(
   validate_estimate_rate(estimate_alpha, "estimate_alpha")
   validate_estimate_rate(estimate_eta, "estimate_eta")
 
+  # Either may be c(rate, delay) (experimental, D27). From here on the rates are
+  # single numbers, as they are for everything downstream.
+  alpha_delay <- split_estimate_rate(estimate_alpha)$delay
+  estimate_alpha <- split_estimate_rate(estimate_alpha)$rate
+  eta_delay <- split_estimate_rate(estimate_eta)$delay
+  estimate_eta <- split_estimate_rate(estimate_eta)$rate
+
   estimate_alpha <- map_optimize_alpha(optimize_alpha, estimate_alpha)
 
   # likelihood_every is deprecated and no longer an argument; old code that
@@ -293,8 +300,12 @@ tidylda_bridge <- function(
     calc_likelihood, list(...)[["likelihood_every"]]
   )
 
-  warn_estimate_rate(estimate_alpha, "estimate_alpha", iterations, burnin)
-  warn_estimate_rate(estimate_eta, "estimate_eta", iterations, burnin)
+  warn_estimate_rate(
+    rates = list(estimate_alpha = estimate_alpha, estimate_eta = estimate_eta),
+    delays = list(estimate_alpha = alpha_delay, estimate_eta = eta_delay),
+    iterations = iterations,
+    burnin = burnin
+  )
 
   # iterations and burnin acceptable?
   if (burnin >= iterations) {
@@ -393,7 +404,9 @@ tidylda_bridge <- function(
     verbose = verbose,
     estimate_alpha = as.integer(estimate_alpha),
     estimate_eta = as.integer(estimate_eta),
-    eta_estimate_topics = NULL # tidylda() pools every topic
+    eta_estimate_topics = NULL, # tidylda() pools every topic
+    alpha_delay = as.integer(alpha_delay),
+    eta_delay = as.integer(eta_delay)
   )
 
   ### format the output ----
@@ -406,6 +419,10 @@ tidylda_bridge <- function(
     alpha = alpha, 
     eta = eta,
     estimate_alpha = estimate_alpha,
+    estimate_delay = c(
+      alpha = if (estimate_alpha > 0) as.integer(alpha_delay),
+      eta = if (estimate_eta > 0) as.integer(eta_delay)
+    ),
     calc_r2 = calc_r2,
     calc_likelihood = likelihood_rate > 0,
     call = mc,

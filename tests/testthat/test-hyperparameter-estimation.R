@@ -1,5 +1,6 @@
 # Minka fixed-point estimation of alpha and of eta's magnitude.
-# Design and decisions: warp-planning/warplda-roadmap.md, D7 (amended), D21-D23.
+# Design and decisions: warp-planning/warplda-roadmap.md, D7 (amended), D21-D23
+# and D27.
 
 small_dtm <- nih_sample_dtm[1:40, ]
 
@@ -12,8 +13,12 @@ rate_message <- "must be a single non-negative whole number"
 
 bad_rates <- list(
   negative = -1, na = NA, na_real = NA_real_, inf = Inf, decimal = 2.5,
-  character = "1", logical = TRUE, too_long = c(1, 1), empty = numeric(0),
-  null = NULL
+  character = "1", logical = TRUE, too_long = c(1, 1, 1), empty = numeric(0),
+  null = NULL,
+  # c(rate, delay), D27
+  delay_negative = c(10, -1), delay_na = c(10, NA), delay_inf = c(10, Inf),
+  delay_decimal = c(10, 2.5), delay_character = c("10", "20"),
+  rate_negative = c(-1, 10), rate_na = c(NA, 10)
 )
 
 # ---- 1. Validation -----------------------------------------------------------
@@ -481,4 +486,190 @@ test_that("alpha is floored at 1e-6, where zero would be absorbing", {
                               rep(TRUE, 3))
   expect_equal(out$alpha[3], 1e-6)
   expect_true(all(out$alpha[1:2] > 1e-6))
+})
+
+# ---- 8. Delay before the first update (D27, experimental) --------------------
+
+# The iterations at which updates should run, from the definition: multiples of
+# the rate, after the delay, up to the limit.
+expected_updates <- function(rate, delay, limit) {
+  its <- seq_len(limit)
+  its[its %% rate == 0 & its > delay]
+}
+
+# Everything the sampler determines, leaving out the call and the slots that
+# only say estimation was asked for.
+fitted_part <- function(m) {
+  m[c("beta", "theta", "lambda", "eta", "counts", "summary", "log_likelihood")]
+}
+
+count_warnings <- function(expr) {
+  n <- 0L
+  value <- withCallingHandlers(expr, warning = function(w) {
+    n <<- n + 1L
+    invokeRestart("muffleWarning")
+  })
+  list(value = value, n = n)
+}
+
+test_that("a delay of 0 is the same as no delay", {
+  for (burnin in c(-1, 20)) {
+    set.seed(21)
+    a <- fit_small(burnin = burnin, estimate_alpha = 3, estimate_eta = 4,
+                   calc_likelihood = 5)
+    set.seed(21)
+    b <- fit_small(burnin = burnin, estimate_alpha = c(3, 0),
+                   estimate_eta = c(4, 0), calc_likelihood = 5)
+    a$call <- b$call <- NULL
+    expect_identical(a, b)
+  }
+})
+
+test_that("updates run at multiples of the rate after the delay", {
+  # Delays below, equal to, between and at multiples of the rate.
+  settings <- list(c(1, 0), c(1, 7), c(5, 3), c(5, 5), c(5, 12), c(6, 12),
+                   c(10, 19))
+  for (burnin in c(-1, 20)) {
+    limit <- if (burnin > -1) burnin else 30
+    for (x in settings) {
+      label <- paste0("c(", x[1], ", ", x[2], "), burnin = ", burnin)
+      want <- expected_updates(x[1], x[2], limit)
+      expect_gt(length(want), 0)
+
+      set.seed(22)
+      m_a <- fit_small(burnin = burnin, estimate_alpha = x)
+      set.seed(22)
+      m_e <- fit_small(burnin = burnin, estimate_eta = x)
+      set.seed(22)
+      m_b <- fit_small(burnin = burnin, estimate_alpha = x, estimate_eta = x)
+
+      expect_identical(m_a$hyperparameter_trace$iteration, want, label = label)
+      expect_identical(m_e$hyperparameter_trace$iteration, want, label = label)
+      expect_identical(m_b$hyperparameter_trace$iteration, want, label = label)
+    }
+  }
+})
+
+test_that("alpha and eta can have different delays", {
+  set.seed(23)
+  m <- fit_small(estimate_alpha = 5, estimate_eta = c(5, 15))
+  tr <- m$hyperparameter_trace
+  expect_identical(tr$iteration, seq(5L, 30L, by = 5L))
+  # eta keeps the supplied magnitude through iteration 15, and moves at 20.
+  expect_equal(tr$eta_magnitude[1:3], rep(0.05 * ncol(small_dtm), 3),
+               tolerance = 1e-12)
+  expect_false(tr$eta_magnitude[4] == tr$eta_magnitude[3])
+  # alpha has been moving since iteration 5.
+  expect_false(tr$alpha_sum[1] == 4 * 0.1)
+  expect_identical(m$estimate_delay, c(alpha = 0L, eta = 15L))
+})
+
+test_that("with no update left, the fit equals one with estimation off", {
+  for (burnin in c(-1, 20)) {
+    limit <- if (burnin > -1) burnin else 30
+    set.seed(24)
+    off <- fit_small(burnin = burnin, calc_likelihood = 5)
+
+    # A delay at the limit, and a larger one than any integer.
+    for (delay in c(limit, 1e10)) {
+      x <- c(5, delay)
+      runs <- list(
+        alpha = quote(fit_small(burnin = burnin, estimate_alpha = x,
+                                calc_likelihood = 5)),
+        eta = quote(fit_small(burnin = burnin, estimate_eta = x,
+                              calc_likelihood = 5)),
+        both = quote(fit_small(burnin = burnin, estimate_alpha = x,
+                               estimate_eta = x, calc_likelihood = 5))
+      )
+      for (nm in names(runs)) {
+        label <- paste0(nm, ", delay = ", delay, ", burnin = ", burnin)
+        set.seed(24)
+        res <- count_warnings(eval(runs[[nm]]))
+        expect_identical(res$n, 1L, label = label)
+        expect_identical(fitted_part(res$value), fitted_part(off), label = label)
+        # alpha comes back as a vector when it was to be estimated; every
+        # element must still be the scalar supplied.
+        expect_true(all(res$value$alpha == off$alpha), label = label)
+        expect_null(res$value$hyperparameter_trace)
+      }
+    }
+  }
+})
+
+test_that("the no-update warning covers rate and delay, and names the prior", {
+  # Rate and delay each reach an update alone; together the first is at 30.
+  expect_warning(fit_small(burnin = 20, estimate_eta = c(15, 15)),
+                 "estimate_eta = c\\(15, 15\\) first updates at iteration 30")
+  expect_silent(fit_small(burnin = 20, estimate_eta = c(15, 14)))
+  # Only the prior that cannot update is named.
+  w <- capture_warnings(fit_small(estimate_alpha = 5, estimate_eta = c(5, 30)))
+  expect_length(w, 1)
+  expect_match(w, "estimate_eta")
+  expect_no_match(w, "estimate_alpha")
+  # Both, from the rates alone: still one warning.
+  w <- capture_warnings(fit_small(estimate_alpha = 31, estimate_eta = 40))
+  expect_length(w, 1)
+  expect_match(w, "estimate_alpha = 31 .* and estimate_eta = 40 ")
+})
+
+test_that("the delay is recorded for the priors that were estimated", {
+  set.seed(25)
+  expect_null(fit_small()$estimate_delay)
+  expect_null(fit_small(estimate_alpha = c(0, 10))$estimate_delay)
+  expect_identical(fit_small(estimate_alpha = 5)$estimate_delay, c(alpha = 0L))
+  expect_identical(fit_small(estimate_eta = c(5, 10))$estimate_delay,
+                   c(eta = 10L))
+  expect_identical(
+    fit_small(estimate_alpha = c(5, 12), estimate_eta = c(5, 10))$estimate_delay,
+    c(alpha = 12L, eta = 10L)
+  )
+})
+
+test_that("results with a delay are identical at any thread count", {
+  fit <- function(threads) {
+    set.seed(26)
+    m <- tidylda(nih_sample_dtm, k = 6, iterations = 40, burnin = 30,
+                 estimate_alpha = c(3, 10), estimate_eta = c(4, 17),
+                 threads = threads, verbose = FALSE)
+    m$call <- NULL
+    m
+  }
+  expect_identical(fit(1), fit(2)) # CRAN allows checks at most 2 cores
+})
+
+test_that("refit() respects the delay and estimates only added topics' eta", {
+  set.seed(27)
+  base <- tidylda(nih_sample_dtm[1:50, ], k = 4, iterations = 40,
+                  verbose = FALSE, calc_likelihood = FALSE)
+  new_docs <- nih_sample_dtm[51:100, ]
+  fit <- function(...) {
+    set.seed(28)
+    refit(base, new_docs, iterations = 30, additional_k = 2, verbose = FALSE,
+          ...)
+  }
+  off <- fit()
+
+  m <- fit(estimate_alpha = c(5, 10), estimate_eta = c(5, 17))
+  expect_identical(m$hyperparameter_trace$iteration, c(15L, 20L, 25L, 30L))
+  # The added topics' magnitude is untouched at 15 and estimated from 20.
+  expect_equal(m$hyperparameter_trace$eta_magnitude[1], 250, tolerance = 1e-6)
+  expect_false(isTRUE(all.equal(m$hyperparameter_trace$eta_magnitude[2], 250)))
+  expect_identical(m$estimate_delay, c(alpha = 10L, eta = 17L))
+  expect_identical(m$eta[1:4, ], off$eta[1:4, ])
+  expect_false(isTRUE(all.equal(m$eta[5:6, ], off$eta[5:6, ])))
+
+  # No update left: one warning, same fit.
+  res <- count_warnings(fit(estimate_alpha = c(5, 30), estimate_eta = c(5, 30)))
+  expect_identical(res$n, 1L)
+  expect_identical(fitted_part(res$value), fitted_part(off))
+  expect_true(all(res$value$alpha == off$alpha))
+
+  # No topics added: eta is off, for that reason only.
+  w <- capture_warnings(
+    m0 <- refit(base, new_docs, iterations = 30, estimate_eta = c(5, 30),
+                verbose = FALSE)
+  )
+  expect_length(w, 1)
+  expect_match(w, "no effect because additional_k = 0")
+  expect_null(m0$estimate_delay)
 })

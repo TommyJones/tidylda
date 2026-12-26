@@ -56,6 +56,10 @@ warp_polygamma_cpp <- function(x) {
 #'   safeguarded Newton iteration on the same equation as Minka's fixed point.
 #' @param eta_estimate_topics logical vector of length K, or NULL for all
 #'   topics: which topics' eta magnitude is estimated.
+#' @param alpha_delay,eta_delay int, EXPERIMENTAL (D27): skip any update of
+#'   that prior at a 1-based iteration at or below this. Updates still fall on
+#'   multiples of the rate, so a rate of 10 and a delay of 240 updates first at
+#'   iteration 250. 0 is no delay.
 #' @return Returns a list of counts and diagnostics. \code{Cd} and
 #'   \code{Cd_mean} are documents by topics; \code{Cv} and \code{Cv_mean} are
 #'   words by topics (D17). Only the pair the caller can use is materialized:
@@ -63,7 +67,7 @@ warp_polygamma_cpp <- function(x) {
 #'   \code{Cv_mean} otherwise. The other pair comes back 0 x 0.
 #'   \code{eta_at_bound} is TRUE when the last eta update stopped at a bound
 #'   of the magnitude, which happens when the data put no limit on it.
-fit_lda_warp <- function(dtm_in, Cd_start, alpha_in, eta_in, iterations, burnin, calc_likelihood, Beta_in, freeze_topics = FALSE, likelihood_every = 10L, mh_steps = 1L, threads = 1L, verbose = TRUE, estimate_alpha = 0L, estimate_eta = 0L, eta_estimate_topics = NULL) {
-    .Call(`_tidylda_fit_lda_warp`, dtm_in, Cd_start, alpha_in, eta_in, iterations, burnin, calc_likelihood, Beta_in, freeze_topics, likelihood_every, mh_steps, threads, verbose, estimate_alpha, estimate_eta, eta_estimate_topics)
+fit_lda_warp <- function(dtm_in, Cd_start, alpha_in, eta_in, iterations, burnin, calc_likelihood, Beta_in, freeze_topics = FALSE, likelihood_every = 10L, mh_steps = 1L, threads = 1L, verbose = TRUE, estimate_alpha = 0L, estimate_eta = 0L, eta_estimate_topics = NULL, alpha_delay = 0L, eta_delay = 0L) {
+    .Call(`_tidylda_fit_lda_warp`, dtm_in, Cd_start, alpha_in, eta_in, iterations, burnin, calc_likelihood, Beta_in, freeze_topics, likelihood_every, mh_steps, threads, verbose, estimate_alpha, estimate_eta, eta_estimate_topics, alpha_delay, eta_delay)
 }
 

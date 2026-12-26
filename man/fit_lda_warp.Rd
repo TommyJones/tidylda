@@ -20,7 +20,9 @@ fit_lda_warp(
   verbose = TRUE,
   estimate_alpha = 0L,
   estimate_eta = 0L,
-  eta_estimate_topics = NULL
+  eta_estimate_topics = NULL,
+  alpha_delay = 0L,
+  eta_delay = 0L
 )
 }
 \arguments{
@@ -64,6 +66,11 @@ safeguarded Newton iteration on the same equation as Minka's fixed point.}
 
 \item{eta_estimate_topics}{logical vector of length K, or NULL for all
 topics: which topics' eta magnitude is estimated.}
+
+\item{alpha_delay, eta_delay}{int, EXPERIMENTAL (D27): skip any update of
+that prior at a 1-based iteration at or below this. Updates still fall on
+multiples of the rate, so a rate of 10 and a delay of 240 updates first at
+iteration 250. 0 is no delay.}
 }
 \value{
 Returns a list of counts and diagnostics. \code{Cd} and

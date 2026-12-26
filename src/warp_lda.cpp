@@ -144,6 +144,10 @@ uint64_t draw_master_seed() {
 //'   safeguarded Newton iteration on the same equation as Minka's fixed point.
 //' @param eta_estimate_topics logical vector of length K, or NULL for all
 //'   topics: which topics' eta magnitude is estimated.
+//' @param alpha_delay,eta_delay int, EXPERIMENTAL (D27): skip any update of
+//'   that prior at a 1-based iteration at or below this. Updates still fall on
+//'   multiples of the rate, so a rate of 10 and a delay of 240 updates first at
+//'   iteration 250. 0 is no delay.
 //' @return Returns a list of counts and diagnostics. \code{Cd} and
 //'   \code{Cd_mean} are documents by topics; \code{Cv} and \code{Cv_mean} are
 //'   words by topics (D17). Only the pair the caller can use is materialized:
@@ -168,7 +172,9 @@ Rcpp::List fit_lda_warp(
     const bool&                                   verbose = true,
     const std::size_t&                            estimate_alpha = 0,
     const std::size_t&                            estimate_eta = 0,
-    Rcpp::Nullable<Rcpp::LogicalVector>           eta_estimate_topics = R_NilValue
+    Rcpp::Nullable<Rcpp::LogicalVector>           eta_estimate_topics = R_NilValue,
+    const std::size_t&                            alpha_delay = 0,
+    const std::size_t&                            eta_delay = 0
 ) {
 
   const std::size_t K = alpha_in.size();
@@ -671,6 +677,10 @@ Rcpp::List fit_lda_warp(
     // and they must all come from one fixed (alpha, eta). Updates therefore stop
     // at iteration `burnin` (D22).
     //
+    // alpha_delay and eta_delay (D27, experimental) skip the updates at or
+    // before that iteration, while topics are still forming. Skipping one
+    // shifts no other draw: every RNG stream is seeded by iteration (D12).
+    //
     // WHY HERE, AND WHAT IT HAS TO REPAIR (D21).
     //
     // State at this boundary: C_doc is exact -- the doc pass rebuilt it and kept
@@ -690,9 +700,11 @@ Rcpp::List fit_lda_warp(
       const bool in_window =
           (burnin < 0) || (it1 <= static_cast<std::size_t>(burnin));
       const bool do_alpha =
-          estimate_alpha > 0 && in_window && it1 % estimate_alpha == 0;
+          estimate_alpha > 0 && in_window && it1 > alpha_delay &&
+          it1 % estimate_alpha == 0;
       const bool do_eta =
-          estimate_eta > 0 && n_eta_est > 0 && in_window && it1 % estimate_eta == 0;
+          estimate_eta > 0 && n_eta_est > 0 && in_window && it1 > eta_delay &&
+          it1 % estimate_eta == 0;
 
       if (do_alpha) {
         const AlphaHistograms h =

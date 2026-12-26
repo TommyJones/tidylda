@@ -2,14 +2,14 @@
 % Please edit documentation in R/utils.R
 \name{warn_estimate_rate}
 \alias{warn_estimate_rate}
-\title{Warn when an estimation rate can never trigger}
+\title{Warn when hyperparameter estimation can never trigger}
 \usage{
-warn_estimate_rate(x, name, iterations, burnin)
+warn_estimate_rate(rates, delays, iterations, burnin)
 }
 \arguments{
-\item{x}{a validated rate}
-
-\item{name}{the argument's name, for the message}
+\item{rates, delays}{named lists or vectors of validated rates and their
+delays, in the same order. The names are the arguments' names, for the
+message.}
 
 \item{iterations, burnin}{as passed to the fitting function}
 }
@@ -17,7 +17,9 @@ warn_estimate_rate(x, name, iterations, burnin)
 \code{NULL}, invisibly.
 }
 \description{
-Updates run at iterations t, 2t, ... and stop at \code{burnin}
-  when \code{burnin > -1}, so a rate beyond that limit does nothing.
+Updates run at the multiples of the rate that are past the delay,
+  and stop at \code{burnin} when \code{burnin > -1}. A prior whose first
+  update would fall beyond that limit is never estimated. Gives one warning,
+  however many priors that applies to.
 }
 \keyword{internal}

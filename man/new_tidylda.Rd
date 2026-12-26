@@ -12,6 +12,7 @@ new_tidylda(
   alpha = NULL,
   eta = NULL,
   estimate_alpha = 0,
+  estimate_delay = NULL,
   calc_r2 = NULL,
   calc_likelihood = NULL,
   call = NULL,
@@ -35,6 +36,10 @@ or update)? Defaults to \code{FALSE}}
 \item{estimate_alpha}{the rate at which \code{alpha} was re-estimated; any
 value above 0 means \code{alpha} is returned as a named vector. If
 \code{is_prediction = TRUE}, this argument is ignored.}
+
+\item{estimate_delay}{named integer vector of the delays, in iterations, for
+the priors that were estimated, or \code{NULL} if none were. Stored on the
+model as is. EXPERIMENTAL (decision D27).}
 
 \item{calc_r2}{did the user want to calculate R-squared when calculating the
 the model? If \code{is_prediction = TRUE}, this argument is ignored.}
@@ -75,6 +80,11 @@ Returns an S3 object of class \code{tidylda} with the following slots:
     of \code{alpha}) and \code{eta_magnitude} (the mean row sum of
     \code{eta} over the topics whose magnitude is estimated, or over all
     topics when it is not). \code{NULL} when no estimation was requested.
+
+  \code{estimate_delay} is a named integer vector, with an entry
+    (\code{alpha}, \code{eta}) for each prior that was set to be estimated:
+    the iterations its updates were held back. \code{NULL} when no estimation
+    was requested. EXPERIMENTAL (decision D27).
 
   \code{counts} is a list of two matrices holding the token-topic counts the
     sampler ended on. \code{Cd} is a dense matrix of documents by topics.
